@@ -24,6 +24,7 @@ export interface PresenceListeners {
   onConnectionStateChange: (connected: boolean, roomId: string) => void;
   onRemoteLumos: (visitor: ScholarVisitor) => void;
   onRemoteBow?: (visitor: ScholarVisitor) => void;
+  onRemotePianoNote?: (seat: number, note: number, velocity?: number) => void;
   onSelfSeatAssigned?: (seat: number) => void;
   onPeerJoined?: (visitor: ScholarVisitor) => void;
 }
@@ -504,6 +505,10 @@ export class PresenceClient {
       }
     } else if (packet.type === 'bell_resonance') {
       this.listeners.onBellResonance(packet.triggeredBy);
+    } else if (packet.type === 'piano_note') {
+      if (packet.seat !== this.selfSeat) {
+        this.listeners.onRemotePianoNote?.(packet.seat, packet.note, packet.velocity);
+      }
     }
   }
 
@@ -636,19 +641,42 @@ export class PresenceClient {
     }
   }
 
+  public broadcastPianoNote(note: number, velocity = 0.8): void {
+    if (this.broadcastChannel) {
+      this.broadcastChannel.postMessage({
+        type: 'piano_note',
+        room: this.roomId,
+        seat: this.selfSeat,
+        note,
+        velocity,
+      });
+    }
+    this.sendPacket({
+      type: 'piano_note',
+      note,
+      velocity,
+    });
+  }
+
   private setupLocalBroadcastChannel(): void {
     if (typeof BroadcastChannel === 'undefined') return;
     this.broadcastChannel = new BroadcastChannel('arcane-hall-sync-v1');
     this.broadcastChannel.addEventListener('message', (event: MessageEvent) => {
       const data = event.data as
         | { type: 'peer_visitor'; room: string; visitor: ScholarVisitor }
+        | { type: 'piano_note'; room: string; seat: number; note: number; velocity?: number }
         | undefined;
-      if (!data || data.type !== 'peer_visitor' || data.room !== this.roomId) {
+      if (!data || data.room !== this.roomId) {
         return;
       }
-      if (data.visitor.seat === this.selfSeat) return;
-      this.visitorsBySeat.set(data.visitor.seat, data.visitor);
-      this.listeners.onVisitorsUpdated(this.getVisitors(), this.selfId);
+      if (data.type === 'peer_visitor') {
+        if (data.visitor.seat === this.selfSeat) return;
+        this.visitorsBySeat.set(data.visitor.seat, data.visitor);
+        this.listeners.onVisitorsUpdated(this.getVisitors(), this.selfId);
+      } else if (data.type === 'piano_note') {
+        if (data.seat === this.selfSeat) return;
+        this.listeners.onRemotePianoNote?.(data.seat, data.note, data.velocity);
+      }
     });
   }
 

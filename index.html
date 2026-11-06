@@ -209,15 +209,62 @@
           id="input-wish-message"
           type="text"
           maxlength="80"
-          placeholder="오늘의 다짐이나 작은 소원을 적어 유자에 띄워보세요 🍊"
+          placeholder="오늘의 다짐이나 따뜻한 안부를 유자에 띄워보세요 🍊"
           required
         />
         <button type="submit" class="mini-submit-btn">띄우기</button>
       </form>
+      <div class="comfort-chips-row" id="wish-quick-chips">
+        <button type="button" class="comfort-chip" data-msg="오늘 하루도 정말 수고했어요 🍊">수고했어요</button>
+        <button type="button" class="comfort-chip" data-msg="잠깐 멈춰 쉬어가도 괜찮아요 🍃">쉬어가도 괜찮아요</button>
+        <button type="button" class="comfort-chip" data-msg="당신은 결코 혼자가 아니에요 💛">혼자가 아니에요</button>
+        <button type="button" class="comfort-chip" data-msg="내일은 오늘보다 더 따뜻할 거예요 ✨">따뜻한 내일</button>
+        <button type="button" class="comfort-chip" data-msg="온천의 따뜻한 온기를 선물해요 ♨️">온기 선물</button>
+      </div>
       <p class="trayTitle" style="margin-top: 10px">
         물 위에 떠 있는 소원 유자 (<span id="wish-count-label">0</span>)
       </p>
       <div id="wish-feed-list" class="wish-feed-scroll"></div>
+    </div>
+
+    <!-- 야외 힐링 피아노 연주 트레이 -->
+    <div id="tray-piano" class="tray tray-piano" hidden role="dialog" aria-label="온천 야외 피아노 연주">
+      <div class="piano-header">
+        <p class="trayTitle" style="margin:0">🎹 온천 야외 피아노 · 손님들과 함께하는 힐링 합주</p>
+        <button type="button" id="btn-close-piano" class="piano-close-btn">연주 마치기</button>
+      </div>
+      <div class="piano-song-hints">
+        <span style="font-size:11px;color:var(--muted)">추천 계이름:</span>
+        <button type="button" class="song-chip" data-melody="school">학교종이 (G G A A G G E)</button>
+        <button type="button" class="song-chip" data-melody="carousel">인생의 회전목마 (D E F A G)</button>
+        <button type="button" class="song-chip" data-melody="doremi">도레미파솔라시도</button>
+      </div>
+      <div class="piano-keyboard-container" id="piano-keys-wrapper">
+        <div class="piano-white-keys">
+          <button type="button" class="piano-key-white" data-note="60"><span>도</span><span class="k-label">A</span></button>
+          <button type="button" class="piano-key-white" data-note="62"><span>레</span><span class="k-label">S</span></button>
+          <button type="button" class="piano-key-white" data-note="64"><span>미</span><span class="k-label">D</span></button>
+          <button type="button" class="piano-key-white" data-note="65"><span>파</span><span class="k-label">F</span></button>
+          <button type="button" class="piano-key-white" data-note="67"><span>솔</span><span class="k-label">G</span></button>
+          <button type="button" class="piano-key-white" data-note="69"><span>라</span><span class="k-label">H</span></button>
+          <button type="button" class="piano-key-white" data-note="71"><span>시</span><span class="k-label">J</span></button>
+          <button type="button" class="piano-key-white" data-note="72"><span>도</span><span class="k-label">K</span></button>
+          <button type="button" class="piano-key-white" data-note="74"><span>레</span><span class="k-label">L</span></button>
+          <button type="button" class="piano-key-white" data-note="76"><span>미</span><span class="k-label">;</span></button>
+          <button type="button" class="piano-key-white" data-note="77"><span>파</span><span class="k-label">'</span></button>
+          <button type="button" class="piano-key-white" data-note="79"><span>솔</span><span class="k-label">Z</span></button>
+        </div>
+        <div class="piano-black-keys">
+          <button type="button" class="piano-key-black" data-note="61" style="left: 5.6%">W</button>
+          <button type="button" class="piano-key-black" data-note="63" style="left: 14.1%">E</button>
+          <button type="button" class="piano-key-black" data-note="66" style="left: 30.6%">T</button>
+          <button type="button" class="piano-key-black" data-note="68" style="left: 38.9%">Y</button>
+          <button type="button" class="piano-key-black" data-note="70" style="left: 47.3%">U</button>
+          <button type="button" class="piano-key-black" data-note="73" style="left: 63.8%">O</button>
+          <button type="button" class="piano-key-black" data-note="75" style="left: 72.2%">P</button>
+        </div>
+      </div>
+      <p class="small" style="margin-top:8px;text-align:center;font-size:11px">키보드 자판을 누르면 손쉽게 연주할 수 있어요. 연주 시 캐릭터 머리 위로 음표가 떠올라요 🎵</p>
     </div>
 
     <!-- 더보기 설정 트레이 (계절·시간대 / 30분 집중 타이머 / 사운드 믹서) -->
@@ -225,13 +272,19 @@
       <p class="trayTitle">환경 설정 & 자연의 소리</p>
       <div class="more-grid">
         <button type="button" id="btn-weather-cycle" class="menuBtn">
-          <span>❄️ 풍경: 겨울 낮 설경</span>
+          <span id="weather-label">❄️ 풍경: 겨울 낮 설경</span>
+        </button>
+        <button type="button" id="btn-realtime-sky" class="menuBtn">
+          <span id="realtime-sky-label">🏙️ 실제 서울 하늘: 켜기</span>
+        </button>
+        <button type="button" id="btn-chime-ring" class="menuBtn">
+          <span>🎐 처마 밑 풍경 울리기</span>
         </button>
         <button type="button" id="btn-focus-timer" class="menuBtn">
           <span>⏱️ 30분 반신욕 집중 타이머</span>
         </button>
         <button type="button" id="btn-bell-ring" class="menuBtn">
-          <span>🎋 대나무 낙수대(시시오도시) 울리기</span>
+          <span>🎋 대나무 낙수대 울리기</span>
         </button>
         <button type="button" id="btn-audio-mute" class="menuBtn">
           <span>🔊 캐롤 & 자연 소리: 켜짐</span>
@@ -264,6 +317,12 @@
       </button>
       <button type="button" id="btn-act-sit">
         <span id="sit-action-label">일어서기</span>
+      </button>
+      <button type="button" id="btn-act-lie" title="평상/노천탕가에 편안히 눕기">
+        <span id="lie-action-label">🛏️ 눕기</span>
+      </button>
+      <button type="button" id="btn-act-piano" aria-expanded="false" title="온천 야외 피아노 연주">
+        <span>🎹 피아노</span>
       </button>
       <button type="button" id="btn-act-bow">
         <span>🙇 인사하기</span>

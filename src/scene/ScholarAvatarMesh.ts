@@ -68,6 +68,27 @@ const FOLDED_TOWEL_MAT = new THREE.MeshStandardMaterial({
   roughness: 0.95,
 });
 
+const NOTE_SYMBOLS = ['♪', '♫', '♬', '♩'];
+const noteTextureMap = new Map<string, THREE.CanvasTexture>();
+
+function getNoteTexture(symbol: string): THREE.CanvasTexture {
+  let tex = noteTextureMap.get(symbol);
+  if (!tex) {
+    tex = makeCanvasTexture(128, 128, (ctx, w, h) => {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = 'bold 74px serif';
+      ctx.shadowColor = 'rgba(255, 190, 40, 0.9)';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = '#ffcf33';
+      ctx.fillText(symbol, w / 2, h / 2);
+    });
+    tex.colorSpace = THREE.SRGBColorSpace;
+    noteTextureMap.set(symbol, tex);
+  }
+  return tex;
+}
+
 const SHADOW_MAT = new THREE.MeshBasicMaterial({
   map: TEX_SOFT_SHADOW,
   transparent: true,
@@ -187,6 +208,14 @@ export class ScholarAvatarMesh {
   private lumosBoost = 0;
   private bathPailGroup: THREE.Group | null = null;
   private splashDroplets: THREE.Group | null = null;
+  private readonly floatingNotes: Array<{
+    sprite: THREE.Sprite;
+    age: number;
+    maxLife: number;
+    vx: number;
+    vy: number;
+    vz: number;
+  }> = [];
 
   private lastLabelSignature = '';
   private currentHouse: ArcaneHouseId = 'ignis';
@@ -252,7 +281,7 @@ export class ScholarAvatarMesh {
     // 깔끔한 캡슐형 이름표 스프라이트
     const spriteMat = new THREE.SpriteMaterial({
       transparent: true,
-      depthTest: false,
+      depthTest: true,
       depthWrite: false,
     });
     spriteMat.toneMapped = false;
@@ -900,6 +929,37 @@ export class ScholarAvatarMesh {
     this.triggerSplash();
   }
 
+  /**
+   * 피아노 연주 시 머리 위로 솟아오르는 황금 음표 파티클
+   */
+  public triggerMusicNote(symbol?: string): void {
+    const sym =
+      symbol ?? NOTE_SYMBOLS[Math.floor(Math.random() * NOTE_SYMBOLS.length)];
+    const tex = getNoteTexture(sym);
+    const spriteMat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    });
+    spriteMat.toneMapped = false;
+    const sprite = new THREE.Sprite(spriteMat);
+    sprite.scale.set(0.38, 0.38, 1);
+    const offX = (Math.random() - 0.5) * 0.32;
+    const offZ = (Math.random() - 0.5) * 0.32;
+    sprite.position.set(offX, 1.45, offZ);
+    this.group.add(sprite);
+
+    this.floatingNotes.push({
+      sprite,
+      age: 0,
+      maxLife: 1.6 + Math.random() * 0.4,
+      vx: (Math.random() - 0.5) * 0.16,
+      vy: 0.68 + Math.random() * 0.25,
+      vz: (Math.random() - 0.5) * 0.16,
+    });
+  }
+
   public syncAppearance(
     visitor: ScholarVisitor,
     isSelf: boolean,
@@ -981,15 +1041,19 @@ export class ScholarAvatarMesh {
     const onReclinerZone =
       this.currentX < -7.5 && this.currentZ > 0.5 && visitor.pose === 'sitting';
 
-    const isSeated = visitor.pose === 'sitting';
+    const isLying = visitor.pose === 'lying' || onReclinerZone;
+    const isPiano = visitor.pose === 'piano';
+    const isSeated = (visitor.pose === 'sitting' || isPiano) && !isLying;
 
     let targetY = 0;
     if (inWater) {
-      targetY = isSeated ? -0.52 : -0.32;
+      targetY = isLying ? -0.34 : isSeated ? -0.52 : -0.32;
     } else if (onVerandaBench && isSeated) {
       targetY = 0.14;
     } else if (onReclinerZone) {
       targetY = 0.25;
+    } else if (isLying) {
+      targetY = 0.08;
     }
 
     this.currentY += (targetY - this.currentY) * Math.min(1, dt * 8);
@@ -1011,9 +1075,9 @@ export class ScholarAvatarMesh {
       this.walkPhase += dt * 9.5;
     }
 
-    this.sitTarget = isSeated && !onReclinerZone ? 1 : 0;
+    this.sitTarget = isSeated ? 1 : 0;
     this.floorTarget = isSeated && inWater ? 1 : 0;
-    this.lieTarget = onReclinerZone ? 1 : 0;
+    this.lieTarget = isLying ? 1 : 0;
 
     const blendRate = Math.min(1, dt * 9);
     this.sitBlend += (this.sitTarget - this.sitBlend) * blendRate;
@@ -1031,23 +1095,53 @@ export class ScholarAvatarMesh {
     this.legs[0].rotation.z = lerp(lerp(0, 0.08, o), 0.55, s);
     this.legs[1].rotation.z = lerp(lerp(0, -0.08, o), -0.55, s);
 
-    // 팔 회전
-    this.arms[0].rotation.x = lerp(
-      lerp(lerp(-swing * 0.5, -0.55, o), -0.4, s),
-      0,
-      c
-    );
-    this.arms[0].rotation.z = lerp(lerp(0.18, 0.42, s), 0.08, c);
-    this.arms[1].rotation.x = lerp(
-      lerp(lerp(swing * 0.5, -0.55, o), -0.4, s),
-      0,
-      c
-    );
-    this.arms[1].rotation.z = lerp(lerp(-0.18, -0.42, s), -0.08, c);
+    // 팔 회전 (피아노 연주 시 건반을 리드미컬하게 터치하는 손동작)
+    if (isPiano) {
+      const tapL = Math.sin(elapsed * 7.5 + visitor.seat) * 0.12;
+      const tapR = Math.cos(elapsed * 8.2 + visitor.seat) * 0.12;
+      this.arms[0].rotation.x = -0.85 + tapL;
+      this.arms[0].rotation.z = 0.22;
+      this.arms[1].rotation.x = -0.85 + tapR;
+      this.arms[1].rotation.z = -0.22;
+    } else {
+      this.arms[0].rotation.x = lerp(
+        lerp(lerp(-swing * 0.5, -0.55, o), -0.4, s),
+        0,
+        c
+      );
+      this.arms[0].rotation.z = lerp(lerp(0.18, 0.42, s), 0.08, c);
+      this.arms[1].rotation.x = lerp(
+        lerp(lerp(swing * 0.5, -0.55, o), -0.4, s),
+        0,
+        c
+      );
+      this.arms[1].rotation.z = lerp(lerp(-0.18, -0.42, s), -0.08, c);
+    }
 
     this.hips.position.y =
       0.4 + Math.abs(Math.cos(this.walkPhase)) * 0.03 * this.walkAmp;
     this.group.rotation.x = -0.95 * c;
+
+    // 부유하는 음악 음표 파티클 갱신
+    for (let i = this.floatingNotes.length - 1; i >= 0; i -= 1) {
+      const n = this.floatingNotes[i];
+      n.age += dt;
+      n.sprite.position.x += n.vx * dt;
+      n.sprite.position.y += n.vy * dt;
+      n.sprite.position.z += n.vz * dt;
+      const progress = n.age / n.maxLife;
+      const scale = 0.38 * (1 + progress * 0.45);
+      n.sprite.scale.set(scale, scale, 1);
+      (n.sprite.material as THREE.SpriteMaterial).opacity = Math.max(
+        0,
+        1 - progress
+      );
+      if (n.age >= n.maxLife) {
+        this.group.remove(n.sprite);
+        n.sprite.material.dispose();
+        this.floatingNotes.splice(i, 1);
+      }
+    }
 
     // ── 꾸벅 공손한 목례 인사 모션 (bowTimer) ──
     if (this.bowTimer >= 0) {
@@ -1192,7 +1286,7 @@ export class ScholarAvatarMesh {
 
     // 이름표 위치 보정
     const tagPitch = -0.95 * c;
-    const tagH = lerp(1.76, 1.05, c);
+    const tagH = this.isResidentCapybara ? 0.65 : lerp(1.76, 1.05, c);
     this.labelSprite.position.set(
       0,
       tagH * Math.cos(tagPitch),
@@ -1202,6 +1296,10 @@ export class ScholarAvatarMesh {
     // 발밑 그림자 위치 보정
     this.shadowMesh.position.y = 0.012 - this.currentY;
     this.shadowMesh.visible = !inWater && c < 0.1;
+  }
+
+  public setLabelVisible(visible: boolean): void {
+    this.labelSprite.visible = visible;
   }
 
   public dispose(): void {

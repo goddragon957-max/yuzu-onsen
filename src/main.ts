@@ -152,6 +152,7 @@ function bootstrapOnsenApp(): void {
   let currentHeldSnack: SnackItemId = 'none';
   let allRoomsCache: RoomSummary[] = buildDefaultRoomSummaries();
   let toastTimeout: number | null = null;
+  let realtimeSkyActive = false;
 
   const audio = new ArcaneAudioEngine();
 
@@ -225,6 +226,14 @@ function bootstrapOnsenApp(): void {
   const btnFocusTimer = document.getElementById('btn-focus-timer');
   const btnBellRing = document.getElementById('btn-bell-ring');
   const btnAudioMute = document.getElementById('btn-audio-mute');
+  const btnRealtimeSky = document.getElementById('btn-realtime-sky') as HTMLButtonElement | null;
+  const realtimeSkyLabel = document.getElementById('realtime-sky-label') as HTMLSpanElement | null;
+  const btnChimeRing = document.getElementById('btn-chime-ring') as HTMLButtonElement | null;
+  const trayPiano = document.getElementById('tray-piano') as HTMLDivElement | null;
+  const btnActPiano = document.getElementById('btn-act-piano') as HTMLButtonElement | null;
+  const btnClosePiano = document.getElementById('btn-close-piano') as HTMLButtonElement | null;
+  const btnActLie = document.getElementById('btn-act-lie') as HTMLButtonElement | null;
+  const lieActionLabelEl = document.getElementById('lie-action-label') as HTMLSpanElement | null;
   const sliderBgm = document.getElementById(
     'slider-bgm'
   ) as HTMLInputElement | null;
@@ -297,6 +306,10 @@ function bootstrapOnsenApp(): void {
         sitActionLabelEl.textContent =
           state.pose === 'sitting' ? '일어서기' : '입수/앉기';
       }
+      if (lieActionLabelEl) {
+        lieActionLabelEl.textContent =
+          state.pose === 'lying' ? '🚶 일어나기' : '🛏️ 눕기';
+      }
     },
     onWishCandleSelected: (wish) => {
       hallScene.focusOnWorldPoint(wish.x, wish.y, wish.z);
@@ -322,6 +335,12 @@ function bootstrapOnsenApp(): void {
     },
     onToastMessage: (msg) => {
       showToast(msg);
+    },
+    onPianoOpenRequested: () => {
+      openPianoTray();
+    },
+    onWindChimeRung: () => {
+      audio.playLumosChime();
     },
   });
 
@@ -428,6 +447,10 @@ function bootstrapOnsenApp(): void {
       updateRoomHeaderUI(roomId, presence.getVisitors());
       renderQuickRooms();
     },
+    onRemotePianoNote: (seat, note, vel) => {
+      audio.playPianoNote(note, vel ?? 0.75, true);
+      hallScene.playRemotePianoNote(seat, note);
+    },
     onRemoteLumos: (visitor) => {
       audio.playPageTurn();
       showToast(
@@ -466,12 +489,17 @@ function bootstrapOnsenApp(): void {
     { btn: btnActSnack, tray: traySnack },
     { btn: btnActWish, tray: trayWish },
     { btn: btnActMore, tray: trayMore },
+    { btn: btnActPiano, tray: trayPiano },
   ];
 
   function closeAllTrays(): void {
+    const wasPianoOpen = trayPiano && !trayPiano.hidden;
     for (const pair of trayPairs) {
       if (pair.tray) pair.tray.hidden = true;
       if (pair.btn) pair.btn.setAttribute('aria-expanded', 'false');
+    }
+    if (wasPianoOpen) {
+      hallScene.setPianoPose(false);
     }
   }
 
@@ -485,6 +513,18 @@ function bootstrapOnsenApp(): void {
     }
   }
 
+  function openPianoTray(): void {
+    if (!trayPiano) return;
+    closeAllTrays();
+    trayPiano.hidden = false;
+    btnActPiano?.setAttribute('aria-expanded', 'true');
+    hallScene.setCameraPreset('pavilion');
+    hallScene.setPianoPose(true);
+    showToast(
+      '🎹 툇마루 야외 피아노에 앉았습니다 · 건반을 누르거나 키보드(A~L, W, E...)로 연주해보세요'
+    );
+  }
+
   btnActHat?.addEventListener('click', () => toggleTray(trayHat, btnActHat));
   btnActSpace?.addEventListener('click', () => {
     renderQuickRooms();
@@ -493,6 +533,83 @@ function bootstrapOnsenApp(): void {
   btnActSnack?.addEventListener('click', () => toggleTray(traySnack, btnActSnack));
   btnActWish?.addEventListener('click', () => toggleTray(trayWish, btnActWish));
   btnActMore?.addEventListener('click', () => toggleTray(trayMore, btnActMore));
+  btnActPiano?.addEventListener('click', () => {
+    if (trayPiano && !trayPiano.hidden) {
+      closeAllTrays();
+    } else {
+      openPianoTray();
+    }
+  });
+  btnClosePiano?.addEventListener('click', () => {
+    closeAllTrays();
+  });
+
+  // ── 야외 피아노 연주 로직 (키보드 핫키 & 화면 터치 건반) ──
+  const KEY_NOTE_MAP: Record<string, number> = {
+    KeyA: 60, // C4
+    KeyW: 61, // C#4
+    KeyS: 62, // D4
+    KeyE: 63, // D#4
+    KeyD: 64, // E4
+    KeyF: 65, // F4
+    KeyT: 66, // F#4
+    KeyG: 67, // G4
+    KeyY: 68, // G#4
+    KeyH: 69, // A4
+    KeyU: 70, // A#4
+    KeyJ: 71, // B4
+    KeyK: 72, // C5
+    KeyO: 73, // C#5
+    KeyL: 74, // D5
+    KeyP: 75, // D#5
+    Semicolon: 76, // E5
+    Quote: 77, // F5
+    KeyZ: 79, // G5
+  };
+
+  function playNote(midiNote: number): void {
+    void audio.unlock();
+    audio.playPianoNote(midiNote, 0.85);
+    hallScene.playLocalPianoNote(midiNote);
+    presence?.broadcastPianoNote(midiNote);
+
+    const keyBtn = document.querySelector<HTMLButtonElement>(
+      `[data-note="${midiNote}"]`
+    );
+    if (keyBtn) {
+      keyBtn.classList.add('active');
+      window.setTimeout(() => {
+        keyBtn.classList.remove('active');
+      }, 140);
+    }
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-note]').forEach((btn) => {
+    const note = Number.parseInt(btn.dataset.note ?? '60', 10);
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      playNote(note);
+    });
+  });
+
+  const MELODIES: Record<string, number[]> = {
+    school: [67, 67, 69, 69, 67, 67, 64, 67, 67, 64, 64, 62],
+    carousel: [62, 64, 65, 69, 67, 65, 64, 62, 60, 62],
+    doremi: [60, 62, 64, 65, 67, 69, 71, 72],
+  };
+
+  document.querySelectorAll<HTMLButtonElement>('[data-melody]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mel = btn.dataset.melody;
+      const notes = mel ? MELODIES[mel] : null;
+      if (!notes) return;
+      notes.forEach((note, idx) => {
+        window.setTimeout(() => {
+          playNote(note);
+        }, idx * 360);
+      });
+    });
+  });
 
   // 캔버스 클릭 시 열려있는 트레이 자동 닫기
   sceneRoot.addEventListener('pointerdown', () => {
@@ -506,6 +623,13 @@ function bootstrapOnsenApp(): void {
     }
     const activeTag = document.activeElement?.tagName.toLowerCase();
     if (activeTag === 'input' || activeTag === 'textarea') return;
+
+    if (trayPiano && !trayPiano.hidden && KEY_NOTE_MAP[e.code] !== undefined) {
+      e.preventDefault();
+      playNote(KEY_NOTE_MAP[e.code]);
+      return;
+    }
+
     if (e.code === 'Space') {
       e.preventDefault();
       triggerSplashAction();
@@ -572,15 +696,34 @@ function bootstrapOnsenApp(): void {
     triggerSplashAction();
   });
 
-  // ── 2. 앉기/입수 ↔ 일어서기 액션 ──
+  // ── 2. 앉기/입수 ↔ 일어서기 & 눕기 액션 ──
   btnActSit?.addEventListener('click', () => {
     const msg = hallScene.toggleSitOrStand();
     const pose = hallScene.getSelfPose();
     if (sitActionLabelEl) {
       sitActionLabelEl.textContent = pose === 'sitting' ? '일어서기' : '입수/앉기';
     }
+    if (lieActionLabelEl && pose !== 'lying') {
+      lieActionLabelEl.textContent = '🛏️ 눕기';
+    }
     audio.playPageTurn();
     showToast(msg);
+  });
+
+  btnActLie?.addEventListener('click', () => {
+    const isLying = hallScene.toggleLieDown();
+    if (lieActionLabelEl) {
+      lieActionLabelEl.textContent = isLying ? '🚶 일어나기' : '🛏️ 눕기';
+    }
+    if (sitActionLabelEl && isLying) {
+      sitActionLabelEl.textContent = '일어서기';
+    }
+    audio.playPageTurn();
+    showToast(
+      isLying
+        ? '🛏️ 편안하게 누워 따뜻한 탕과 하늘을 올려다봅니다'
+        : '🚶 자리에서 일어났습니다'
+    );
   });
 
   // ── 3. 가볍게 목례(인사하기) 액션 ──
@@ -665,7 +808,7 @@ function bootstrapOnsenApp(): void {
     showToast('손에 들고 있던 간식을 내려놓았어요');
   });
 
-  // ── 6. 소원 유자 띄우기 ──
+  // ── 6. 소원 유자 띄우기 & 위로 칩 ──
   formWish?.addEventListener('submit', (e: SubmitEvent) => {
     e.preventDefault();
     const msg = inputWishMessage?.value.trim();
@@ -675,8 +818,25 @@ function bootstrapOnsenApp(): void {
     audio.playLumosChime(false);
   });
 
-  // ── 7. 더보기 트레이: 계절·시간대 전환 / 30분 집중 타이머 / 낙수대 / 사운드 믹서 ──
+  document.querySelectorAll<HTMLButtonElement>('.comfort-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const msg = btn.dataset.msg;
+      if (inputWishMessage && msg) {
+        inputWishMessage.value = msg;
+        inputWishMessage.focus();
+        showToast('🍊 따뜻한 위로 문구를 담았어요. [띄우기]를 눌러 물 위에 띄워보세요');
+      }
+    });
+  });
+
+  // ── 7. 더보기 트레이: 계절·시간대 전환 / 실제 서울 하늘 / 풍경 / 30분 집중 타이머 / 낙수대 / 사운드 믹서 ──
   btnWeatherCycle?.addEventListener('click', () => {
+    if (realtimeSkyActive) {
+      realtimeSkyActive = false;
+      if (realtimeSkyLabel) {
+        realtimeSkyLabel.textContent = '🏙️ 실제 서울 하늘: 켜기';
+      }
+    }
     weatherIdx = (weatherIdx + 1) % WEATHER_CYCLE.length;
     const nextWeather = WEATHER_CYCLE[weatherIdx];
     hallScene.setWeatherMood(nextWeather.mood);
@@ -688,6 +848,40 @@ function bootstrapOnsenApp(): void {
       roomZoneSubEl.textContent = nextWeather.subLabel;
     }
     showToast(`${nextWeather.buttonLabel.replace('풍경: ', '')} 분위기로 전환되었어요`);
+  });
+
+  btnRealtimeSky?.addEventListener('click', () => {
+    realtimeSkyActive = !realtimeSkyActive;
+    if (realtimeSkyActive) {
+      hallScene.setWeatherMood('realtime');
+      const solar = hallScene.getSeoulSolarState();
+      if (realtimeSkyLabel) {
+        realtimeSkyLabel.textContent = '🏙️ 실제 서울 하늘: 켜짐';
+      }
+      if (roomZoneSubEl) {
+        roomZoneSubEl.textContent = solar.description;
+      }
+      showToast(
+        `🏙️ ${solar.description}에 실시간 동기화되었습니다 (태양 고도 ${solar.sunElevation.toFixed(1)}°)`
+      );
+    } else {
+      const cur = WEATHER_CYCLE[weatherIdx];
+      hallScene.setWeatherMood(cur.mood);
+      audio.setWeatherMood(cur.mood);
+      if (realtimeSkyLabel) {
+        realtimeSkyLabel.textContent = '🏙️ 실제 서울 하늘: 켜기';
+      }
+      if (roomZoneSubEl) {
+        roomZoneSubEl.textContent = cur.subLabel;
+      }
+      showToast('실제 서울 하늘 동기화를 끄고 테마 풍경으로 돌아왔어요');
+    }
+  });
+
+  btnChimeRing?.addEventListener('click', () => {
+    hallScene.ringWindChime();
+    audio.playLumosChime();
+    showToast('🎐 살랑이는 처마 밑 맑은 풍경 소리가 은은하게 울려 퍼집니다');
   });
 
   btnFocusTimer?.addEventListener('click', () => {

@@ -1,8 +1,19 @@
 export type ArcaneHouseId = 'ignis' | 'sylph' | 'astra' | 'terra';
 
-export type ScholarPose = 'standing' | 'walking' | 'sitting' | 'lumos';
+export type ScholarPose =
+  | 'standing'
+  | 'walking'
+  | 'sitting'
+  | 'lumos'
+  | 'lying'
+  | 'piano';
 
-export type WeatherMood = 'starlight' | 'rainstorm' | 'aurora' | 'dawn';
+export type WeatherMood =
+  | 'starlight'
+  | 'rainstorm'
+  | 'aurora'
+  | 'dawn'
+  | 'realtime';
 
 export interface HouseMeta {
   id: ArcaneHouseId;
@@ -126,10 +137,18 @@ export interface BellResonancePacket {
   serverTime: number;
 }
 
+export interface PianoNotePacket {
+  type: 'piano_note';
+  seat: number;
+  note: number;
+  velocity?: number;
+}
+
 export type ServerJsonPacket =
   | SnapshotPacket
   | WishCreatedPacket
-  | BellResonancePacket;
+  | BellResonancePacket
+  | PianoNotePacket;
 
 export interface ClientStateUpdatePacket {
   type: 'state';
@@ -161,8 +180,15 @@ export interface ClientTriggerBellPacket {
   type: 'trigger_bell';
 }
 
+export interface ClientPianoNotePacket {
+  type: 'piano_note';
+  note: number;
+  velocity?: number;
+}
+
 export type ClientPacket =
   | ClientStateUpdatePacket
   | ClientProfileUpdatePacket
   | ClientCreateWishPacket
-  | ClientTriggerBellPacket;
+  | ClientTriggerBellPacket
+  | ClientPianoNotePacket;

@@ -198,6 +198,86 @@ export class ArcaneAudioEngine {
   }
 
   /**
+   * 온천 야외 피아노 연주 신디사이저 (맑고 따뜻한 펠트 업라이트 피아노 음색)
+   */
+  public playPianoNote(
+    midiNote: number,
+    velocity = 0.8,
+    isRemote = false
+  ): void {
+    if (this.muted || this.levels.chime <= 0.01) return;
+    void this.unlock().then(() => {
+      if (!this.ctx || !this.masterGain || this.muted) return;
+      const ctx = this.ctx;
+      const now = ctx.currentTime;
+      const attenuation = (isRemote ? 0.72 : 1.0) * this.levels.chime;
+      const vel = Math.max(0.1, Math.min(1.0, velocity));
+
+      // MIDI 번호 -> 주파수 변환
+      const freq = 440 * Math.pow(2, (midiNote - 69) / 12);
+      const duration = Math.max(1.8, Math.min(4.2, 4.5 - (midiNote / 127) * 2.2));
+
+      // 따뜻한 펠트 피아노 질감을 위한 로우패스 필터
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(Math.min(4200, freq * 3.8 + 400), now);
+      filter.frequency.exponentialRampToValueAtTime(
+        Math.max(220, freq * 1.5),
+        now + duration * 0.75
+      );
+      filter.Q.setValueAtTime(0.8, now);
+
+      // 음표 메인 게인 노드
+      const noteGain = ctx.createGain();
+      noteGain.gain.setValueAtTime(0.0001, now);
+      noteGain.gain.linearRampToValueAtTime(0.24 * vel * attenuation, now + 0.006);
+      noteGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      // 1. 기음 (Fundamental - 사인파)
+      const osc1 = ctx.createOscillator();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(freq, now);
+
+      // 2. 따뜻한 하모닉스 배음 (2배음 코러스 - 살짝 디튠되어 자연스러운 울림)
+      const osc2 = ctx.createOscillator();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(freq * 2 + 0.8, now);
+
+      const osc2Gain = ctx.createGain();
+      osc2Gain.gain.setValueAtTime(0.08 * vel * attenuation, now);
+      osc2Gain.gain.exponentialRampToValueAtTime(0.0001, now + duration * 0.65);
+
+      // 3. 펠트 해머 타건감 (Transient Hammer Knock)
+      const hammerOsc = ctx.createOscillator();
+      hammerOsc.type = 'triangle';
+      hammerOsc.frequency.setValueAtTime(freq * 3.2, now);
+      hammerOsc.frequency.exponentialRampToValueAtTime(freq * 0.8, now + 0.022);
+
+      const hammerGain = ctx.createGain();
+      hammerGain.gain.setValueAtTime(0.05 * vel * attenuation, now);
+      hammerGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+
+      // 연결
+      osc1.connect(noteGain);
+      osc2.connect(osc2Gain);
+      osc2Gain.connect(noteGain);
+      hammerOsc.connect(hammerGain);
+      hammerGain.connect(noteGain);
+
+      noteGain.connect(filter);
+      filter.connect(this.masterGain);
+
+      osc1.start(now);
+      osc2.start(now);
+      hammerOsc.start(now);
+
+      osc1.stop(now + duration + 0.05);
+      osc2.stop(now + duration * 0.7);
+      hammerOsc.stop(now + 0.045);
+    });
+  }
+
+  /**
    * "어~ 시원하다~" 처마 밑 풍경(Wind Chime) & 온기 사운드
    */
   public playLumosChime(isRemote = false): void {

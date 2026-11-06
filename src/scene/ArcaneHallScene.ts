@@ -85,6 +85,8 @@ export interface HallSceneCallbacks {
   onWishCandleSelected: (wish: WishCandle) => void;
   onSeatChanged: (chairIndex: number, zoneName: string) => void;
   onToastMessage?: (msg: string) => void;
+  onPianoOpenRequested?: () => void;
+  onWindChimeRung?: () => void;
 }
 
 function rand(min: number, max: number): number {
@@ -121,6 +123,37 @@ export class ArcaneHallScene {
   private panoramaMesh!: THREE.Mesh;
   private onsenCat: OnsenCatRig | null = null;
 
+  // 한강물온도 노들섬 스타일 생태계 & 피아노 & 하늘 연출 시스템
+  private cableCarGroup: THREE.Group | null = null;
+  private mountainBirdsGroup: THREE.Group | null = null;
+  private firefliesMesh: THREE.InstancedMesh | null = null;
+  private windChimeHitMesh: THREE.Mesh | null = null;
+  private windChimePaper: THREE.Mesh | null = null;
+  private pianoHitMesh: THREE.Mesh | null = null;
+  private pianoCandleLight: THREE.PointLight | null = null;
+  private sunsetGlitterMesh: THREE.Mesh | null = null;
+  private shootingStarMesh: THREE.InstancedMesh | null = null;
+  private skyLanternsGroup: THREE.Group | null = null;
+  private fireworksGroup: THREE.Group | null = null;
+  private fireworksFlashLight: THREE.PointLight | null = null;
+  private fireworksReflectLight: THREE.PointLight | null = null;
+  private currentRealtimeMood: WeatherMood = 'starlight';
+  private isRealTimeSkySync = false;
+  private shootingStarState = {
+    active: false,
+    startTime: 0,
+    from: new THREE.Vector3(),
+    to: new THREE.Vector3(),
+  };
+  private nextShootingStarTime = 0;
+  private fireworksTimer = 0;
+  private fireworksActiveBurst: {
+    color: number;
+    pos: THREE.Vector3;
+    age: number;
+    maxLife: number;
+  } | null = null;
+
   private readonly ambientLight: THREE.AmbientLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunDirLight: THREE.DirectionalLight;
@@ -136,6 +169,7 @@ export class ArcaneHallScene {
   private cameraDistance = 5.4;
   private targetCameraDistance = 5.4;
   private readonly cameraTarget = new THREE.Vector3(0, 0.92, 0.5);
+  private readonly tempCamDir = new THREE.Vector3();
   private isPointerDragging = false;
   private pointerDownPos = { x: 0, y: 0 };
   private lastPointerPos = { x: 0, y: 0 };
@@ -216,6 +250,16 @@ export class ArcaneHallScene {
     this.buildSoftSteamSprites();
     this.weatherParticles = this.buildSeasonalParticles();
 
+    // 신규 추가: 살아 숨쉬는 원경 생태계 & 피아노 & 하늘 연출 시스템
+    this.buildOutdoorPianoProp();
+    this.buildMountainCableCar();
+    this.buildMountainBirds();
+    this.buildFireflies();
+    this.buildWindChimes();
+    this.buildSunsetGlitter();
+    this.buildShootingStarsSystem();
+    this.buildNightSkyLanternsAndFireworks();
+
     // 초기 카메라 타겟을 내 캐릭터 위치에 즉시 맞춤
     this.cameraTarget.set(this.selfX, 0.85, this.selfZ);
 
@@ -254,14 +298,44 @@ export class ArcaneHallScene {
   }
 
   /**
-   * 4가지 시간대·계절 분위기 전환 (낮 설경 / 노을빛 / 별밤 초롱불 / 봄 벚꽃)
+   * 5가지 시간대·계절 분위기 전환 (낮 설경 / 노을빛 / 별밤 초롱불 / 봄 벚꽃 / 실제 서울 하늘)
    */
   public setWeatherMood(mood: WeatherMood): void {
     const pMat = this.weatherParticles.material as THREE.PointsMaterial;
     const skyMat = this.skyDomeMesh.material as THREE.MeshBasicMaterial;
     const panoMat = this.panoramaMesh.material as THREE.MeshBasicMaterial;
 
-    if (mood === 'starlight') {
+    let effectiveMood = mood;
+    if (mood === 'realtime') {
+      this.isRealTimeSkySync = true;
+      const solar = this.getSeoulSolarState();
+      if (solar.phase === 'day') effectiveMood = 'starlight';
+      else if (solar.phase === 'sunset' || solar.phase === 'dusk') effectiveMood = 'rainstorm';
+      else if (solar.phase === 'night') effectiveMood = 'aurora';
+      else effectiveMood = 'dawn';
+    } else {
+      this.isRealTimeSkySync = false;
+    }
+    this.currentRealtimeMood = effectiveMood;
+
+    const isSunset = effectiveMood === 'rainstorm';
+    const isNight = effectiveMood === 'aurora';
+
+    if (this.sunsetGlitterMesh) {
+      this.sunsetGlitterMesh.visible = isSunset;
+      (this.sunsetGlitterMesh.material as THREE.MeshBasicMaterial).opacity = isSunset ? 0.62 : 0;
+    }
+    if (this.skyLanternsGroup) {
+      this.skyLanternsGroup.visible = isNight;
+    }
+    if (this.shootingStarMesh) {
+      this.shootingStarMesh.visible = isNight;
+    }
+    if (this.fireworksGroup) {
+      this.fireworksGroup.visible = isNight;
+    }
+
+    if (effectiveMood === 'starlight') {
       // ☀️ 맑은 겨울 설경 노천탕 (기본)
       this.scene.background = new THREE.Color(0xdce6e8);
       this.scene.fog = new THREE.FogExp2(0xdce6e8, 0.0085);
@@ -275,7 +349,7 @@ export class ArcaneHallScene {
       pMat.color.setHex(0xffffff);
       this.updateTreeFoliageColor(0x2f5e3d);
       this.setLanternIntensity(0.9);
-    } else if (mood === 'dawn') {
+    } else if (effectiveMood === 'dawn') {
       // 🌸 봄 벚꽃 노천탕
       this.scene.background = new THREE.Color(0xeedce2);
       this.scene.fog = new THREE.FogExp2(0xeedce2, 0.0085);
@@ -289,8 +363,8 @@ export class ArcaneHallScene {
       pMat.color.setHex(0xffb3c6);
       this.updateTreeFoliageColor(0xe598ad);
       this.setLanternIntensity(1.0);
-    } else if (mood === 'rainstorm') {
-      // 🍁 노을 단풍 노천탕
+    } else if (effectiveMood === 'rainstorm') {
+      // 🍁 노을 단풍 노천탕 & 황금빛 윤슬
       this.scene.background = new THREE.Color(0xe8d4bc);
       this.scene.fog = new THREE.FogExp2(0xe8d4bc, 0.0085);
       skyMat.map = TEX_SKY_SUNSET;
@@ -303,8 +377,8 @@ export class ArcaneHallScene {
       pMat.color.setHex(0xf48c06);
       this.updateTreeFoliageColor(0xb84a27);
       this.setLanternIntensity(1.3);
-    } else if (mood === 'aurora') {
-      // 🏮 별밤 초롱불 노천탕 (saunagoyo 야간 모드와 동일)
+    } else if (effectiveMood === 'aurora') {
+      // 🏮 별밤 초롱불 & 축제 불꽃놀이 & 소원 풍등
       this.scene.background = new THREE.Color(0x111a2e);
       this.scene.fog = new THREE.FogExp2(0x121b30, 0.012);
       skyMat.map = TEX_SKY_NIGHT;
@@ -320,6 +394,66 @@ export class ArcaneHallScene {
     }
     skyMat.needsUpdate = true;
     panoMat.needsUpdate = true;
+  }
+
+  /**
+   * 서울 실제 일출·일몰 및 태양 고도 실시간 계산
+   */
+  public getSeoulSolarState(): {
+    phase: 'day' | 'sunset' | 'dusk' | 'night' | 'dawn';
+    description: string;
+    sunElevation: number;
+    timeString: string;
+  } {
+    const now = new Date();
+    const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+    const kst = new Date(utc + 9 * 3600000);
+    const hours = kst.getHours() + kst.getMinutes() / 60;
+
+    const startOfYear = new Date(kst.getFullYear(), 0, 0);
+    const dayOfYear = Math.floor(
+      (kst.getTime() - startOfYear.getTime()) / 86400000
+    );
+    const declination =
+      23.45 * Math.sin(((360 / 365) * (dayOfYear - 81) * Math.PI) / 180);
+    const lat = 37.5665;
+    const hourAngle = (hours - 12) * 15;
+    const sinAltitude =
+      Math.sin((lat * Math.PI) / 180) *
+        Math.sin((declination * Math.PI) / 180) +
+      Math.cos((lat * Math.PI) / 180) *
+        Math.cos((declination * Math.PI) / 180) *
+        Math.cos((hourAngle * Math.PI) / 180);
+    const altitude = (Math.asin(sinAltitude) * 180) / Math.PI;
+
+    let phase: 'day' | 'sunset' | 'dusk' | 'night' | 'dawn' = 'day';
+    let desc = '실제 서울 맑은 낮';
+
+    if (altitude > 8) {
+      phase = 'day';
+      desc = '실제 서울 맑은 설경 낮';
+    } else if (altitude > -1 && hourAngle >= 0) {
+      phase = 'sunset';
+      desc = '실제 서울 황금빛 노을 & 윤슬';
+    } else if (altitude > -7 && hourAngle >= 0) {
+      phase = 'dusk';
+      desc = '실제 서울 매직아워 황혼';
+    } else if (altitude <= -7) {
+      phase = 'night';
+      desc = '실제 서울 별빛 밤하늘 & 풍등';
+    } else {
+      phase = 'dawn';
+      desc = '실제 서울 아침 여명';
+    }
+
+    const hh = String(kst.getHours()).padStart(2, '0');
+    const mm = String(kst.getMinutes()).padStart(2, '0');
+    return {
+      phase,
+      description: `${desc} (${hh}:${mm})`,
+      sunElevation: altitude,
+      timeString: `${hh}:${mm}`,
+    };
   }
 
   private setLanternIntensity(val: number): void {
@@ -1668,6 +1802,489 @@ export class ArcaneHallScene {
     return points;
   }
 
+  /**
+   * 1) 툇마루 앞 야외 힐링 피아노 & 촛불 램프 & 벤치 구축
+   */
+  private buildOutdoorPianoProp(): void {
+    const group = new THREE.Group();
+    // 위치: 본관 툇마루 동쪽 앞 운치 있는 판석 데크 (x: 5.6, z: -5.8)
+    group.position.set(5.6, 0.0, -5.8);
+
+    const darkWoodMat = new THREE.MeshStandardMaterial({
+      color: 0x241711,
+      roughness: 0.35,
+      metalness: 0.1,
+    });
+    const keyWhiteMat = new THREE.MeshStandardMaterial({
+      color: 0xfaf6ef,
+      roughness: 0.25,
+    });
+    const keyBlackMat = new THREE.MeshStandardMaterial({
+      color: 0x181818,
+      roughness: 0.3,
+    });
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4af37,
+      roughness: 0.4,
+      metalness: 0.7,
+    });
+
+    // 피아노 메인 바디
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(1.68, 1.15, 0.62),
+      darkWoodMat
+    );
+    body.position.y = 0.68;
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+
+    // 상판 덮개 (Lid)
+    const lid = new THREE.Mesh(
+      new THREE.BoxGeometry(1.72, 0.04, 0.66),
+      darkWoodMat
+    );
+    lid.position.y = 1.27;
+    group.add(lid);
+
+    // 건반 받침대 (Keybed)
+    const keybed = new THREE.Mesh(
+      new THREE.BoxGeometry(1.58, 0.1, 0.28),
+      darkWoodMat
+    );
+    keybed.position.set(0, 0.62, 0.42);
+    group.add(keybed);
+
+    // 피아노 다리 2개
+    for (const lx of [-0.72, 0.72]) {
+      const leg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.04, 0.035, 0.6, 12),
+        darkWoodMat
+      );
+      leg.position.set(lx, 0.3, 0.46);
+      group.add(leg);
+    }
+
+    // 흰 건반 21개 & 검은 건반 15개 디테일
+    const whiteKeysCount = 21;
+    const wKeyW = 1.48 / whiteKeysCount;
+    for (let i = 0; i < whiteKeysCount; i += 1) {
+      const kx = -0.74 + i * wKeyW + wKeyW / 2;
+      const key = new THREE.Mesh(
+        new THREE.BoxGeometry(wKeyW * 0.92, 0.024, 0.22),
+        keyWhiteMat
+      );
+      key.position.set(kx, 0.675, 0.44);
+      group.add(key);
+
+      const noteInOctave = i % 7;
+      if (noteInOctave !== 2 && noteInOctave !== 6 && i < whiteKeysCount - 1) {
+        const bKey = new THREE.Mesh(
+          new THREE.BoxGeometry(wKeyW * 0.58, 0.032, 0.14),
+          keyBlackMat
+        );
+        bKey.position.set(kx + wKeyW / 2, 0.695, 0.39);
+        group.add(bKey);
+      }
+    }
+
+    // 악보대 (Music Rest) & 악보
+    const musicRest = new THREE.Mesh(
+      new THREE.BoxGeometry(0.78, 0.24, 0.025),
+      darkWoodMat
+    );
+    musicRest.position.set(0, 0.92, 0.32);
+    musicRest.rotation.x = -0.15;
+    group.add(musicRest);
+
+    const sheetMusic = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.48, 0.2),
+      new THREE.MeshBasicMaterial({ color: 0xf5f0e6, side: THREE.DoubleSide })
+    );
+    sheetMusic.position.set(0, 0.93, 0.335);
+    sheetMusic.rotation.x = -0.15;
+    group.add(sheetMusic);
+
+    // 피아노 위 촛불 램프
+    const candleLamp = new THREE.Group();
+    candleLamp.position.set(0.62, 1.29, 0.1);
+
+    const baseCup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.055, 0.03, 16),
+      brassMat
+    );
+    candleLamp.add(baseCup);
+
+    const glassShade = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.05, 0.045, 0.14, 16, 1, true),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.35,
+        roughness: 0.1,
+      })
+    );
+    glassShade.position.y = 0.085;
+    candleLamp.add(glassShade);
+
+    const flame = new THREE.Mesh(
+      new THREE.SphereGeometry(0.018, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffb703 })
+    );
+    flame.scale.set(0.8, 1.6, 0.8);
+    flame.position.y = 0.075;
+    candleLamp.add(flame);
+
+    this.pianoCandleLight = new THREE.PointLight(0xffaa33, 1.4, 4.5, 2);
+    this.pianoCandleLight.position.set(0, 0.1, 0);
+    candleLamp.add(this.pianoCandleLight);
+    group.add(candleLamp);
+
+    // 피아노 원목 의자 (Bench)
+    const benchMat = new THREE.MeshStandardMaterial({
+      map: tileTexture(TEX_HINOKI_BENCH, 1, 1),
+      roughness: 0.75,
+    });
+    const bench = new THREE.Mesh(
+      new THREE.BoxGeometry(0.85, 0.06, 0.36),
+      benchMat
+    );
+    bench.position.set(0, 0.38, 0.78);
+    group.add(bench);
+
+    for (const bx of [-0.34, 0.34]) {
+      const bLeg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.03, 0.025, 0.38, 8),
+        darkWoodMat
+      );
+      bLeg.position.set(bx, 0.19, 0.78);
+      group.add(bLeg);
+    }
+
+    // 클릭 상호작용 히트 영역
+    const hitGeo = new THREE.BoxGeometry(2.1, 1.8, 1.8);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+    this.pianoHitMesh = new THREE.Mesh(hitGeo, hitMat);
+    this.pianoHitMesh.position.set(0, 0.8, 0.4);
+    this.pianoHitMesh.userData = { type: 'piano' };
+    group.add(this.pianoHitMesh);
+
+    this.scene.add(group);
+  }
+
+  /**
+   * 2) 북쪽 먼 설산 사이를 오르내리는 산악 케이블카
+   */
+  private buildMountainCableCar(): void {
+    const wireMat = new THREE.MeshBasicMaterial({ color: 0x4a4d52 });
+    const wire = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.025, 96, 6),
+      wireMat
+    );
+    wire.rotation.z = Math.PI / 2 + 0.04;
+    wire.position.set(0, 24, -48);
+    this.scene.add(wire);
+
+    const carGroup = new THREE.Group();
+    carGroup.position.set(-20, 23.2, -48);
+
+    const cabinMat = new THREE.MeshStandardMaterial({
+      color: 0xc84b31, // 따뜻한 버밀리온 레드
+      roughness: 0.65,
+    });
+    const roofMat = new THREE.MeshStandardMaterial({
+      color: 0xf4eedb, // 크림 아이보리 지붕
+      roughness: 0.7,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.4,
+      roughness: 0.1,
+    });
+
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.15, 1.05), cabinMat);
+    cabin.position.y = 0;
+    carGroup.add(cabin);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.14, 1.12), roofMat);
+    roof.position.y = 0.62;
+    carGroup.add(roof);
+
+    const windowMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.48, 1.08),
+      glassMat
+    );
+    windowMesh.position.y = 0.15;
+    carGroup.add(windowMesh);
+
+    const hanger = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.03, 0.03, 0.9, 8),
+      wireMat
+    );
+    hanger.position.set(0, 1.1, 0);
+    carGroup.add(hanger);
+
+    const insideLight = new THREE.PointLight(0xffdf80, 1.2, 9, 2);
+    insideLight.position.set(0, 0.1, 0);
+    carGroup.add(insideLight);
+
+    this.cableCarGroup = carGroup;
+    this.scene.add(carGroup);
+  }
+
+  /**
+   * 3) 온천 상공을 유유히 선회하는 산새 무리
+   */
+  private buildMountainBirds(): void {
+    const group = new THREE.Group();
+    const birdMat = new THREE.MeshBasicMaterial({ color: 0x2b2b2b });
+
+    for (let i = 0; i < 6; i += 1) {
+      const bird = new THREE.Group();
+      bird.userData = {
+        offset: i * ((Math.PI * 2) / 6),
+        speed: 0.28 + i * 0.02,
+        rX: 26 + i * 1.5,
+        rZ: 18 + i * 1.2,
+        baseY: 19 + i * 0.8,
+      };
+
+      const bBody = new THREE.Mesh(
+        new THREE.ConeGeometry(0.08, 0.32, 4),
+        birdMat
+      );
+      bBody.rotation.x = Math.PI / 2;
+      bird.add(bBody);
+
+      const wingGeo = new THREE.PlaneGeometry(0.28, 0.12);
+      const wingL = new THREE.Mesh(wingGeo, birdMat);
+      wingL.position.set(-0.16, 0.02, 0);
+      wingL.name = 'wingL';
+      bird.add(wingL);
+
+      const wingR = new THREE.Mesh(wingGeo, birdMat);
+      wingR.position.set(0.16, 0.02, 0);
+      wingR.name = 'wingR';
+      bird.add(wingR);
+
+      group.add(bird);
+    }
+
+    this.mountainBirdsGroup = group;
+    this.scene.add(group);
+  }
+
+  /**
+   * 4) 대나무 울타리 & 수변 주변에서 춤추는 반딧불이
+   */
+  private buildFireflies(): void {
+    const count = 48;
+    const geo = new THREE.SphereGeometry(0.042, 6, 6);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xebff70,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    mat.toneMapped = false;
+
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+
+    const dummy = new THREE.Object3D();
+    const fireflyData: Array<{
+      baseX: number;
+      baseY: number;
+      baseZ: number;
+      phase: number;
+      speed: number;
+    }> = [];
+
+    for (let i = 0; i < count; i += 1) {
+      const angle = (i / count) * Math.PI * 2;
+      const dist = 6 + Math.random() * 8;
+      const bx = Math.cos(angle) * dist + (Math.random() - 0.5) * 3;
+      const bz = Math.sin(angle) * dist * 0.75 + (Math.random() - 0.5) * 3;
+      const by = 0.35 + Math.random() * 1.8;
+
+      dummy.position.set(bx, by, bz);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+
+      fireflyData.push({
+        baseX: bx,
+        baseY: by,
+        baseZ: bz,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.8 + Math.random() * 0.8,
+      });
+    }
+
+    mesh.userData = { fireflyData, dummy };
+    this.firefliesMesh = mesh;
+    this.scene.add(mesh);
+  }
+
+  /**
+   * 5) 처마 밑에서 살랑이는 고요 풍경 (Wind Chime)
+   */
+  private buildWindChimes(): void {
+    const group = new THREE.Group();
+    group.position.set(0, 3.25, -6.4);
+
+    const metalMat = new THREE.MeshStandardMaterial({
+      color: 0x9e8054,
+      roughness: 0.45,
+      metalness: 0.7,
+    });
+
+    const bell = new THREE.Mesh(
+      new THREE.ConeGeometry(0.09, 0.11, 12, 1, true),
+      metalMat
+    );
+    bell.rotation.x = Math.PI;
+    group.add(bell);
+
+    const stringMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.004, 0.004, 0.45, 4),
+      new THREE.MeshBasicMaterial({ color: 0x333333 })
+    );
+    stringMesh.position.y = -0.22;
+    group.add(stringMesh);
+
+    const paperMat = new THREE.MeshBasicMaterial({
+      color: 0xfff0dd,
+      side: THREE.DoubleSide,
+    });
+    const paper = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.075, 0.28),
+      paperMat
+    );
+    paper.position.set(0, -0.42, 0);
+    group.add(paper);
+    this.windChimePaper = paper;
+
+    const hit = new THREE.Mesh(
+      new THREE.SphereGeometry(0.35, 8, 8),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    hit.position.y = -0.25;
+    hit.userData = { type: 'wind_chime' };
+    group.add(hit);
+    this.windChimeHitMesh = hit;
+
+    this.scene.add(group);
+  }
+
+  /**
+   * 6) 노을/황혼 시 수면에 뻗는 황금빛 윤슬 길
+   */
+  private buildSunsetGlitter(): void {
+    const glitterGeo = new THREE.PlaneGeometry(3.6, 7.8);
+    const glitterMat = new THREE.MeshBasicMaterial({
+      map: tileTexture(TEX_WATER_RIPPLES, 2, 4),
+      color: 0xffcc66,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    glitterMat.toneMapped = false;
+
+    const glitter = new THREE.Mesh(glitterGeo, glitterMat);
+    glitter.rotation.x = -Math.PI / 2;
+    glitter.rotation.z = -0.32;
+    glitter.position.set(0.4, -0.046, 0.5);
+    this.sunsetGlitterMesh = glitter;
+    this.scene.add(glitter);
+  }
+
+  /**
+   * 7) 밤하늘을 가로지르는 유성우 (별똥별) 시스템
+   */
+  private buildShootingStarsSystem(): void {
+    const count = 32;
+    const geo = new THREE.BoxGeometry(0.18, 0.18, 0.18);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    mat.toneMapped = false;
+
+    const mesh = new THREE.InstancedMesh(geo, mat, count);
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.visible = false;
+    this.shootingStarMesh = mesh;
+    this.scene.add(mesh);
+  }
+
+  /**
+   * 8) 밤하늘 소원 풍등 무리 & 온천 축제 불꽃놀이
+   */
+  private buildNightSkyLanternsAndFireworks(): void {
+    // 소원 풍등 무리
+    const lanternsGroup = new THREE.Group();
+    const lanternMat = new THREE.MeshBasicMaterial({
+      color: 0xff9f1c,
+      transparent: true,
+      opacity: 0.85,
+    });
+    lanternMat.toneMapped = false;
+
+    for (let i = 0; i < 14; i += 1) {
+      const lantern = new THREE.Group();
+      lantern.userData = {
+        baseX: (Math.random() - 0.5) * 36,
+        baseZ: -26 - Math.random() * 28,
+        baseY: 4 + Math.random() * 24,
+        speed: 0.45 + Math.random() * 0.45,
+        rotSpeed: 0.2 + Math.random() * 0.3,
+      };
+
+      const lampMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.18, 0.42, 6),
+        lanternMat
+      );
+      lantern.add(lampMesh);
+
+      const core = new THREE.Mesh(
+        new THREE.SphereGeometry(0.08, 6, 6),
+        new THREE.MeshBasicMaterial({ color: 0xffffff })
+      );
+      core.position.y = -0.05;
+      lantern.add(core);
+
+      lantern.position.set(
+        lantern.userData.baseX,
+        lantern.userData.baseY,
+        lantern.userData.baseZ
+      );
+      lanternsGroup.add(lantern);
+    }
+    lanternsGroup.visible = false;
+    this.skyLanternsGroup = lanternsGroup;
+    this.scene.add(lanternsGroup);
+
+    // 불꽃놀이 파티클 그룹 & 조명 플래시
+    const fireworksGroup = new THREE.Group();
+    fireworksGroup.visible = false;
+    this.fireworksGroup = fireworksGroup;
+    this.scene.add(fireworksGroup);
+
+    this.fireworksFlashLight = new THREE.PointLight(0xffa07a, 0, 85, 2);
+    this.fireworksFlashLight.position.set(0, 24, -40);
+    this.scene.add(this.fireworksFlashLight);
+
+    this.fireworksReflectLight = new THREE.PointLight(0xffb3c6, 0, 20, 2);
+    this.fireworksReflectLight.position.set(0, 0.4, 0.5);
+    this.scene.add(this.fireworksReflectLight);
+  }
+
   private bindInputEvents(): void {
     const dom = this.renderer.domElement;
 
@@ -1740,6 +2357,37 @@ export class ArcaneHallScene {
     this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    // 0. 야외 피아노 클릭 시 피아노로 이동 & 연주 트레이 오픈!
+    if (this.pianoHitMesh) {
+      const pianoHits = this.raycaster.intersectObject(this.pianoHitMesh, false);
+      if (pianoHits.length > 0) {
+        this.customLookTarget = null;
+        this.walkTarget = {
+          x: 5.6,
+          z: -5.0,
+          sitChairIndex: -1,
+        };
+        this.selfYaw = Math.PI;
+        this.selfPose = 'piano';
+        this.broadcastSelfState(true);
+        this.callbacks.onPianoOpenRequested?.();
+        this.callbacks.onToastMessage?.(
+          '야외 피아노에 앉았어요. 건반을 눌러 맑은 피아노 멜로디를 연주해보세요 🎹'
+        );
+        return;
+      }
+    }
+
+    // 0-1. 처마 밑 풍경 클릭 시 청아한 소리와 흔들림
+    if (this.windChimeHitMesh) {
+      const chimeHits = this.raycaster.intersectObject(this.windChimeHitMesh, false);
+      if (chimeHits.length > 0) {
+        this.callbacks.onWindChimeRung?.();
+        this.callbacks.onToastMessage?.('산바람에 풍경이 짤랑 흔들렸어요 🎐');
+        return;
+      }
+    }
 
     // 1. 온천 고양이 클릭 시 쓰다듬기 반응!
     if (this.onsenCat) {
@@ -1976,6 +2624,13 @@ export class ArcaneHallScene {
         mesh.syncAppearance(stored, true, wallNow);
       }
       mesh.updateFrame(dt, elapsed, stored);
+
+      // 카메라 뒤에 위치한 아바타의 이름표 스프라이트 반전 투영 방지 (뒤쪽 컬링)
+      this.camera.getWorldDirection(this.tempCamDir);
+      const toMeshX = mesh.group.position.x - this.camera.position.x;
+      const toMeshZ = mesh.group.position.z - this.camera.position.z;
+      const dot = toMeshX * this.tempCamDir.x + toMeshZ * this.tempCamDir.z;
+      mesh.setLabelVisible(dot > 0.15);
     }
 
     // 집중 중인 좌석에만 히노끼 미니 트레이 표시
@@ -2039,6 +2694,9 @@ export class ArcaneHallScene {
       );
     }
 
+    // 9-1. 살아 숨쉬는 원경 생태계 & 피아노 촛불 & 밤하늘 연출 프레임 갱신
+    this.updateDynamicWorld(dt, elapsed, now);
+
     // 10. 카메라 부드러운 추적 (saunagoyo Jr() 방식: 캐릭터가 화면 중앙에 큼직하고 선명하게!)
     let desiredTargetX = this.selfX;
     let desiredTargetY = 0.85;
@@ -2092,4 +2750,267 @@ export class ArcaneHallScene {
 
     this.renderer.render(this.scene, this.camera);
   };
+
+  /**
+   * 살아 숨쉬는 생태계 (케이블카, 새, 반딧불이, 풍경, 유성우, 풍등, 불꽃) 프레임 갱신
+   */
+  private updateDynamicWorld(dt: number, elapsed: number, now: number): void {
+    // 1. 산악 케이블카 오르내림
+    if (this.cableCarGroup) {
+      const cx = Math.sin(elapsed * 0.08) * 35;
+      this.cableCarGroup.position.x = cx;
+      this.cableCarGroup.position.y = 23.5 - cx * 0.04;
+      this.cableCarGroup.rotation.z = Math.sin(elapsed * 0.4) * 0.015;
+    }
+
+    // 2. 산새 무리 비행 & 날갯짓
+    if (this.mountainBirdsGroup) {
+      const birds = this.mountainBirdsGroup.children;
+      for (let i = 0; i < birds.length; i += 1) {
+        const b = birds[i];
+        const u = b.userData as {
+          offset: number;
+          speed: number;
+          rX: number;
+          rZ: number;
+          baseY: number;
+        };
+        const angle = elapsed * u.speed + u.offset;
+        b.position.x = Math.cos(angle) * u.rX;
+        b.position.z = -14 + Math.sin(angle) * u.rZ;
+        b.position.y = u.baseY + Math.sin(elapsed * 0.8 + i) * 0.8;
+        b.rotation.y = -angle + Math.PI / 2;
+
+        const flap = Math.sin(elapsed * 7.2 + i * 1.5) * 0.45;
+        const wL = b.getObjectByName('wingL');
+        const wR = b.getObjectByName('wingR');
+        if (wL) wL.rotation.z = flap;
+        if (wR) wR.rotation.z = -flap;
+      }
+    }
+
+    // 3. 반딧불이 유영 & 깜빡임
+    if (this.firefliesMesh) {
+      const { fireflyData, dummy } = this.firefliesMesh.userData as {
+        fireflyData: Array<{
+          baseX: number;
+          baseY: number;
+          baseZ: number;
+          phase: number;
+          speed: number;
+        }>;
+        dummy: THREE.Object3D;
+      };
+      for (let i = 0; i < fireflyData.length; i += 1) {
+        const fd = fireflyData[i];
+        const t = elapsed * fd.speed + fd.phase;
+        const x = fd.baseX + Math.sin(t * 0.9) * 0.65;
+        const y = fd.baseY + Math.sin(t * 1.4) * 0.35;
+        const z = fd.baseZ + Math.cos(t * 0.8) * 0.65;
+        const scale = Math.max(0.2, 0.85 + Math.sin(t * 4.5) * 0.45);
+
+        dummy.position.set(x, y, z);
+        dummy.scale.set(scale, scale, scale);
+        dummy.updateMatrix();
+        this.firefliesMesh.setMatrixAt(i, dummy.matrix);
+      }
+      this.firefliesMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // 4. 풍경 단작(Tanzaku) 살랑거림
+    if (this.windChimePaper) {
+      this.windChimePaper.rotation.z =
+        Math.sin(elapsed * 3.5) * 0.18 + Math.cos(elapsed * 1.8) * 0.08;
+      this.windChimePaper.rotation.x = Math.sin(elapsed * 2.2) * 0.12;
+    }
+
+    // 5. 피아노 촛불 램프 미세 플리커
+    if (this.pianoCandleLight) {
+      this.pianoCandleLight.intensity =
+        1.25 +
+        Math.sin(elapsed * 11) * 0.28 +
+        Math.cos(elapsed * 17) * 0.14;
+    }
+
+    // 6. 석양 윤슬 스크롤
+    if (this.sunsetGlitterMesh && this.sunsetGlitterMesh.visible) {
+      const gMat = this.sunsetGlitterMesh.material as THREE.MeshBasicMaterial;
+      if (gMat.map) {
+        gMat.map.offset.y = (gMat.map.offset.y + dt * 0.04) % 1;
+        gMat.map.offset.x = (gMat.map.offset.x + dt * 0.015) % 1;
+      }
+    }
+
+    // 7. 밤하늘 별똥별 유성우
+    if (this.shootingStarMesh) {
+      const isNight =
+        this.currentRealtimeMood === 'aurora' ||
+        this.currentRealtimeMood === 'rainstorm';
+      if (isNight) {
+        if (!this.shootingStarState.active && now > this.nextShootingStarTime) {
+          this.shootingStarState.active = true;
+          this.shootingStarState.startTime = now;
+          const startAngle = Math.random() * Math.PI * 2;
+          const startR = 65;
+          this.shootingStarState.from.set(
+            Math.cos(startAngle) * startR,
+            28 + Math.random() * 12,
+            -30 + Math.sin(startAngle) * 35
+          );
+          this.shootingStarState.to.copy(this.shootingStarState.from).add(
+            new THREE.Vector3(
+              -24 - Math.random() * 18,
+              -14 - Math.random() * 8,
+              8 + Math.random() * 12
+            )
+          );
+          this.shootingStarMesh.visible = true;
+        }
+
+        if (this.shootingStarState.active) {
+          const progress = (now - this.shootingStarState.startTime) / 1200;
+          if (progress >= 1.0) {
+            this.shootingStarState.active = false;
+            this.shootingStarMesh.visible = false;
+            this.nextShootingStarTime = now + 18000 + Math.random() * 20000;
+          } else {
+            const dummy = new THREE.Object3D();
+            const count = 32;
+            for (let i = 0; i < count; i += 1) {
+              const t = Math.max(0, Math.min(1, progress - i * 0.012));
+              dummy.position
+                .copy(this.shootingStarState.from)
+                .lerp(this.shootingStarState.to, t);
+              const s = (1 - i / count) * 0.9;
+              dummy.scale.set(s, s, s * 2.5);
+              dummy.lookAt(this.shootingStarState.to);
+              dummy.updateMatrix();
+              this.shootingStarMesh.setMatrixAt(i, dummy.matrix);
+            }
+            this.shootingStarMesh.instanceMatrix.needsUpdate = true;
+          }
+        }
+      } else {
+        this.shootingStarMesh.visible = false;
+      }
+    }
+
+    // 8. 밤의 소원 풍등 상승 & 먼산 온천 축제 불꽃놀이
+    if (this.skyLanternsGroup && this.skyLanternsGroup.visible) {
+      for (const l of this.skyLanternsGroup.children) {
+        const u = l.userData as {
+          baseX: number;
+          baseY: number;
+          baseZ: number;
+          speed: number;
+          rotSpeed: number;
+        };
+        l.position.y += u.speed * dt;
+        l.rotation.y += u.rotSpeed * dt;
+        l.position.x = u.baseX + Math.sin(elapsed * 0.6 + u.baseY) * 0.8;
+        if (l.position.y > 32) {
+          l.position.y = 4.0;
+          u.baseX = (Math.random() - 0.5) * 36;
+          l.position.x = u.baseX;
+        }
+      }
+    }
+
+    if (this.currentRealtimeMood === 'aurora') {
+      this.fireworksTimer += dt;
+      if (this.fireworksTimer > 8.5) {
+        this.fireworksTimer = 0;
+        const colors = [0xff7b90, 0xffd166, 0x06d6a0, 0x118ab2, 0xa594f9];
+        const col = colors[Math.floor(Math.random() * colors.length)];
+        this.fireworksActiveBurst = {
+          color: col,
+          pos: new THREE.Vector3(
+            (Math.random() - 0.5) * 36,
+            22 + Math.random() * 8,
+            -45 - Math.random() * 15
+          ),
+          age: 0,
+          maxLife: 2.2,
+        };
+      }
+
+      if (this.fireworksActiveBurst) {
+        this.fireworksActiveBurst.age += dt;
+        const p =
+          this.fireworksActiveBurst.age / this.fireworksActiveBurst.maxLife;
+        if (p >= 1) {
+          this.fireworksActiveBurst = null;
+          if (this.fireworksFlashLight) this.fireworksFlashLight.intensity = 0;
+          if (this.fireworksReflectLight)
+            this.fireworksReflectLight.intensity = 0;
+        } else {
+          const flash = Math.sin(p * Math.PI) * 1.8;
+          if (this.fireworksFlashLight) {
+            this.fireworksFlashLight.color.setHex(
+              this.fireworksActiveBurst.color
+            );
+            this.fireworksFlashLight.position.copy(
+              this.fireworksActiveBurst.pos
+            );
+            this.fireworksFlashLight.intensity = flash * 1.5;
+          }
+          if (this.fireworksReflectLight) {
+            this.fireworksReflectLight.color.setHex(
+              this.fireworksActiveBurst.color
+            );
+            this.fireworksReflectLight.intensity = flash * 0.75;
+          }
+        }
+      }
+    }
+
+    // 9. 실제 서울 실시간 하늘 주기적 갱신
+    if (this.isRealTimeSkySync && Math.floor(elapsed) % 30 === 0) {
+      this.setWeatherMood('realtime');
+    }
+  }
+
+  public playLocalPianoNote(_note: number): void {
+    const selfMesh = this.avatarMeshes.get(this.selfSeat);
+    if (selfMesh) {
+      selfMesh.triggerMusicNote();
+    }
+  }
+
+  public playRemotePianoNote(seat: number, _note: number): void {
+    const mesh = this.avatarMeshes.get(seat);
+    if (mesh) {
+      mesh.triggerMusicNote();
+    }
+  }
+
+  public toggleLieDown(): boolean {
+    if (this.selfPose === 'lying') {
+      this.selfPose = 'sitting';
+      this.broadcastSelfState(true);
+      return false;
+    }
+    this.selfPose = 'lying';
+    this.broadcastSelfState(true);
+    return true;
+  }
+
+  public setPianoPose(playing: boolean): void {
+    if (playing) {
+      this.selfPose = 'piano';
+      this.selfX = 5.6;
+      this.selfZ = -5.0;
+      this.selfYaw = Math.PI;
+    } else if (this.selfPose === 'piano') {
+      this.selfPose = 'sitting';
+    }
+    this.broadcastSelfState(true);
+  }
+
+  public ringWindChime(): void {
+    if (this.windChimePaper) {
+      this.windChimePaper.rotation.z = 0.55;
+    }
+    this.callbacks.onWindChimeRung?.();
+  }
 }
