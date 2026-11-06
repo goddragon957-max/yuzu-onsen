@@ -1,9 +1,14 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import {
   STUDY_CHAIR_SLOTS,
   type StudyChairSlot,
 } from '@/scene/hallLayout';
 import {
+  makeGinghamTexture,
+  makeLedBillboardTexture,
   makeWoodenSignTexture,
   TEX_AWNING_STRIPE,
   TEX_BAMBOO_FENCE,
@@ -12,13 +17,7 @@ import {
   TEX_DARK_DECK,
   TEX_FOREST_MOSS,
   TEX_HINOKI_BENCH,
-  TEX_HINOKI_WALL,
-  TEX_PANORAMA_DAY,
-  TEX_PANORAMA_NIGHT,
   TEX_ROCK_SURFACE,
-  TEX_SKY_DAY,
-  TEX_SKY_NIGHT,
-  TEX_SKY_SUNSET,
   TEX_STEAM_PUFF,
   TEX_STONE_PAVING,
   TEX_VERTICAL_WOOD,
@@ -119,8 +118,6 @@ export class ArcaneHallScene {
   private readonly campfireFlames: THREE.Mesh[] = [];
   private readonly lanternLights: THREE.PointLight[] = [];
 
-  private skyDomeMesh!: THREE.Mesh;
-  private panoramaMesh!: THREE.Mesh;
   private onsenCat: OnsenCatRig | null = null;
 
   // 한강물온도 노들섬 스타일 생태계 & 피아노 & 하늘 연출 시스템
@@ -161,13 +158,30 @@ export class ArcaneHallScene {
   private readonly weatherParticles: THREE.Points;
   private readonly bambooSpoutGroup = new THREE.Group();
 
-  // 사우나 고요(saunagoyo.com) 스타일 3인칭 밀착 카메라 (dist = 5.4, pitch = 0.42)
+  // 후처리 & 시네마틱 42도 카메라 & 한강 노들섬 파크 뷰 시스템
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+  private skyShaderMesh: THREE.Mesh | null = null;
+  private skyShaderUniforms: Record<string, { value: any }> = {};
+  private hangangCruiseBoat: THREE.Group | null = null;
+  private commuterTrain: THREE.Group | null = null;
+  private goldenWaterGlints: THREE.InstancedMesh | null = null;
+  private readonly voxelClouds: Array<{
+    cloud: THREE.Group;
+    baseX: number;
+    speed: number;
+    phase: number;
+  }> = [];
+  private contrailAirliner: THREE.Group | null = null;
+  private riverDucksGroup: THREE.Group | null = null;
+
+  // 한강 노들섬(hangang-park) 스타일 42° 시네마틱 카메라 (dist = 10.5, pitch = 0.18 rad)
   private cameraPreset: CameraPresetId = 'follow';
   private customLookTarget: THREE.Vector3 | null = null;
-  private cameraAzimuth = 0.18;
-  private cameraElevation = 0.42;
-  private cameraDistance = 5.4;
-  private targetCameraDistance = 5.4;
+  private cameraAzimuth = 0.02;
+  private cameraElevation = 0.18;
+  private cameraDistance = 10.5;
+  private targetCameraDistance = 10.5;
   private readonly cameraTarget = new THREE.Vector3(0, 0.92, 0.5);
   private readonly tempCamDir = new THREE.Vector3();
   private isPointerDragging = false;
@@ -196,15 +210,17 @@ export class ArcaneHallScene {
     this.container = container;
     this.callbacks = callbacks;
 
-    // 눈부심이 전혀 없는 차분한 자연광 배경 & 안개 (saunagoyo 노천탕 톤)
-    this.scene.background = new THREE.Color(0xdce6e8);
-    this.scene.fog = new THREE.FogExp2(0xdce6e8, 0.0085);
+    // 한강 노들섬(hangang-park) 스타일의 드넓은 지평선 선형 안개 & 배경색 (원경 시야 850m)
+    this.scene.background = new THREE.Color(0xd4e2e8);
+    this.scene.fog = new THREE.Fog(0xd4e2e8, 160, 850);
 
+    // 42° 시네마틱 화각 (모바일 세로 52°, 데스크톱 42° - 원근 왜곡 없는 영화적 압축비)
+    const aspect = window.innerWidth / window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(
-      60,
-      window.innerWidth / window.innerHeight,
-      0.08,
-      160
+      aspect < 0.8 ? 52 : 42,
+      aspect,
+      0.5,
+      1400
     );
 
     this.renderer = new THREE.WebGLRenderer({
@@ -213,32 +229,52 @@ export class ArcaneHallScene {
       preserveDrawingBuffer: true,
     });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.toneMappingExposure = 1.0;
     this.container.appendChild(this.renderer.domElement);
 
-    // 사우나 고요(saunagoyo.com)와 동일한 밸런스의 라이팅 (화이트아웃 방지)
-    this.hemiLight = new THREE.HemisphereLight(0xdfecf5, 0x5a5244, 0.65);
-    this.hemiLight.position.set(0, 25, 0);
+    // EffectComposer 후처리 파이프라인 (부드러운 언리얼 블룸)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.28,
+      0.45,
+      0.88
+    );
+    this.composer.addPass(this.bloomPass);
+
+    // 한강 노들섬과 완벽히 동일한 태양광(3.2) & 부드러운 반구광(0.65)
+    this.hemiLight = new THREE.HemisphereLight(0xd8dfee, 0x7a7f62, 0.65);
+    this.hemiLight.position.set(0, 35, 0);
     this.scene.add(this.hemiLight);
 
-    this.ambientLight = new THREE.AmbientLight(0xffe8d4, 0.18);
+    this.ambientLight = new THREE.AmbientLight(0xffe8d4, 0.22);
     this.scene.add(this.ambientLight);
 
-    this.sunDirLight = new THREE.DirectionalLight(0xfff1cf, 0.95);
-    this.sunDirLight.position.set(14, 20, -6);
+    this.sunDirLight = new THREE.DirectionalLight(0xffd18e, 3.2);
+    this.sunDirLight.position.set(28, 42, 18);
     this.sunDirLight.castShadow = true;
     this.sunDirLight.shadow.mapSize.set(2048, 2048);
-    const d = 20;
+    const d = 55;
     this.sunDirLight.shadow.camera.left = -d;
     this.sunDirLight.shadow.camera.right = d;
     this.sunDirLight.shadow.camera.top = d;
     this.sunDirLight.shadow.camera.bottom = -d;
+    this.sunDirLight.shadow.camera.near = 1;
+    this.sunDirLight.shadow.camera.far = 450;
+    this.sunDirLight.shadow.bias = -3e-5;
+    this.sunDirLight.shadow.normalBias = 0.012;
+    this.sunDirLight.shadow.radius = 2.5;
     this.scene.add(this.sunDirLight);
+
+    const softFill = new THREE.DirectionalLight(0xc3d2ea, 0.25);
+    softFill.position.set(-18, 12, 20);
+    this.scene.add(softFill);
 
     this.campfireLight = new THREE.PointLight(0xff8c2b, 2.2, 9, 2);
     this.campfireLight.position.set(-10.2, 0.85, 3.2);
@@ -271,23 +307,29 @@ export class ArcaneHallScene {
     this.cameraPreset = preset;
     this.customLookTarget = null;
     if (preset === 'overview') {
-      this.targetCameraDistance = 12.8;
-      this.cameraElevation = 0.58;
+      this.targetCameraDistance = 22.0;
+      this.cameraElevation = 0.38;
+      this.cameraAzimuth = 0.05;
     } else if (preset === 'main_bath') {
-      this.targetCameraDistance = 6.8;
-      this.cameraElevation = 0.46;
+      this.targetCameraDistance = 9.5;
+      this.cameraElevation = 0.22;
+      this.cameraAzimuth = 0.02;
     } else if (preset === 'pavilion') {
-      this.targetCameraDistance = 6.2;
-      this.cameraElevation = 0.36;
+      this.targetCameraDistance = 9.0;
+      this.cameraElevation = 0.20;
+      this.cameraAzimuth = 0.02;
     } else if (preset === 'hinoki_bath') {
-      this.targetCameraDistance = 5.8;
-      this.cameraElevation = 0.44;
+      this.targetCameraDistance = 9.0;
+      this.cameraElevation = 0.24;
+      this.cameraAzimuth = -0.3;
     } else if (preset === 'footbath') {
-      this.targetCameraDistance = 5.8;
-      this.cameraElevation = 0.42;
+      this.targetCameraDistance = 9.0;
+      this.cameraElevation = 0.22;
+      this.cameraAzimuth = 0.4;
     } else {
-      this.targetCameraDistance = 5.4;
-      this.cameraElevation = 0.42;
+      this.targetCameraDistance = 10.5;
+      this.cameraElevation = 0.18;
+      this.cameraAzimuth = 0.02;
     }
   }
 
@@ -302,8 +344,6 @@ export class ArcaneHallScene {
    */
   public setWeatherMood(mood: WeatherMood): void {
     const pMat = this.weatherParticles.material as THREE.PointsMaterial;
-    const skyMat = this.skyDomeMesh.material as THREE.MeshBasicMaterial;
-    const panoMat = this.panoramaMesh.material as THREE.MeshBasicMaterial;
 
     let effectiveMood = mood;
     if (mood === 'realtime') {
@@ -336,64 +376,82 @@ export class ArcaneHallScene {
     }
 
     if (effectiveMood === 'starlight') {
-      // ☀️ 맑은 겨울 설경 노천탕 (기본)
-      this.scene.background = new THREE.Color(0xdce6e8);
-      this.scene.fog = new THREE.FogExp2(0xdce6e8, 0.0085);
-      skyMat.map = TEX_SKY_DAY;
-      panoMat.map = TEX_PANORAMA_DAY;
-      this.hemiLight.color.setHex(0xdfecf5);
-      this.hemiLight.groundColor.setHex(0x5a5244);
+      // ☀️ 한강 노들섬 맑은 대낮 (기본)
+      this.scene.background = new THREE.Color(0xd4e2e8);
+      this.scene.fog = new THREE.Fog(0xd4e2e8, 160, 850);
+      if (this.skyShaderUniforms.topColor) {
+        this.skyShaderUniforms.topColor.value.setHex(0x9a9cb9);
+        this.skyShaderUniforms.horizonColor.value.setHex(0xdce8ee);
+        this.skyShaderUniforms.bottomColor.value.setHex(0xb5c8d0);
+        this.skyShaderUniforms.sunGlow.value = 1.0;
+        this.skyShaderUniforms.sunDirection.value.set(28, 42, 18).normalize();
+      }
+      this.hemiLight.color.setHex(0xd8dfee);
+      this.hemiLight.groundColor.setHex(0x7a7f62);
       this.hemiLight.intensity = 0.65;
-      this.sunDirLight.color.setHex(0xfff1cf);
-      this.sunDirLight.intensity = 0.95;
+      this.sunDirLight.color.setHex(0xffd18e);
+      this.sunDirLight.intensity = 3.2;
       pMat.color.setHex(0xffffff);
-      this.updateTreeFoliageColor(0x2f5e3d);
-      this.setLanternIntensity(0.9);
+      this.updateTreeFoliageColor(0x356642);
+      this.setLanternIntensity(0.8);
     } else if (effectiveMood === 'dawn') {
-      // 🌸 봄 벚꽃 노천탕
-      this.scene.background = new THREE.Color(0xeedce2);
-      this.scene.fog = new THREE.FogExp2(0xeedce2, 0.0085);
-      skyMat.map = TEX_SKY_SUNSET;
-      panoMat.map = TEX_PANORAMA_DAY;
-      this.hemiLight.color.setHex(0xffe8f0);
-      this.hemiLight.groundColor.setHex(0x5e4c46);
+      // 🌸 아침 여명 & 벚꽃빛
+      this.scene.background = new THREE.Color(0xe8c7c0);
+      this.scene.fog = new THREE.Fog(0xe8c7c0, 150, 800);
+      if (this.skyShaderUniforms.topColor) {
+        this.skyShaderUniforms.topColor.value.setHex(0x6e789f);
+        this.skyShaderUniforms.horizonColor.value.setHex(0xf3bfb3);
+        this.skyShaderUniforms.bottomColor.value.setHex(0xd8a49c);
+        this.skyShaderUniforms.sunGlow.value = 1.2;
+        this.skyShaderUniforms.sunDirection.value.set(35, 22, 10).normalize();
+      }
+      this.hemiLight.color.setHex(0xffe2e8);
+      this.hemiLight.groundColor.setHex(0x5e4844);
       this.hemiLight.intensity = 0.65;
-      this.sunDirLight.color.setHex(0xffd6e0);
-      this.sunDirLight.intensity = 0.9;
+      this.sunDirLight.color.setHex(0xffcfb8);
+      this.sunDirLight.intensity = 2.8;
       pMat.color.setHex(0xffb3c6);
       this.updateTreeFoliageColor(0xe598ad);
       this.setLanternIntensity(1.0);
     } else if (effectiveMood === 'rainstorm') {
-      // 🍁 노을 단풍 노천탕 & 황금빛 윤슬
-      this.scene.background = new THREE.Color(0xe8d4bc);
-      this.scene.fog = new THREE.FogExp2(0xe8d4bc, 0.0085);
-      skyMat.map = TEX_SKY_SUNSET;
-      panoMat.map = TEX_PANORAMA_DAY;
-      this.hemiLight.color.setHex(0xffe3c8);
-      this.hemiLight.groundColor.setHex(0x594233);
-      this.hemiLight.intensity = 0.62;
-      this.sunDirLight.color.setHex(0xffb86c);
-      this.sunDirLight.intensity = 0.95;
+      // 🍁 한강 황금빛 노을 & 매직아워 윤슬
+      this.scene.background = new THREE.Color(0xe8b89e);
+      this.scene.fog = new THREE.Fog(0xe8b89e, 140, 750);
+      if (this.skyShaderUniforms.topColor) {
+        this.skyShaderUniforms.topColor.value.setHex(0x4a4568);
+        this.skyShaderUniforms.horizonColor.value.setHex(0xf4a261);
+        this.skyShaderUniforms.bottomColor.value.setHex(0xe76f51);
+        this.skyShaderUniforms.sunGlow.value = 1.6;
+        this.skyShaderUniforms.sunDirection.value.set(40, 15, -12).normalize();
+      }
+      this.hemiLight.color.setHex(0xffd2b8);
+      this.hemiLight.groundColor.setHex(0x6e4a3b);
+      this.hemiLight.intensity = 0.65;
+      this.sunDirLight.color.setHex(0xff8c42);
+      this.sunDirLight.intensity = 3.4;
       pMat.color.setHex(0xf48c06);
       this.updateTreeFoliageColor(0xb84a27);
-      this.setLanternIntensity(1.3);
+      this.setLanternIntensity(1.4);
     } else if (effectiveMood === 'aurora') {
-      // 🏮 별밤 초롱불 & 축제 불꽃놀이 & 소원 풍등
-      this.scene.background = new THREE.Color(0x111a2e);
-      this.scene.fog = new THREE.FogExp2(0x121b30, 0.012);
-      skyMat.map = TEX_SKY_NIGHT;
-      panoMat.map = TEX_PANORAMA_NIGHT;
+      // 🏮 별밤 초롱불 & 여의도 야경
+      this.scene.background = new THREE.Color(0x141c2e);
+      this.scene.fog = new THREE.Fog(0x141c2e, 120, 650);
+      if (this.skyShaderUniforms.topColor) {
+        this.skyShaderUniforms.topColor.value.setHex(0x0c1224);
+        this.skyShaderUniforms.horizonColor.value.setHex(0x1d2948);
+        this.skyShaderUniforms.bottomColor.value.setHex(0x121b2f);
+        this.skyShaderUniforms.sunGlow.value = 0.2;
+        this.skyShaderUniforms.sunDirection.value.set(-20, 30, -30).normalize();
+      }
       this.hemiLight.color.setHex(0x3a4f7a);
-      this.hemiLight.groundColor.setHex(0x1d1814);
+      this.hemiLight.groundColor.setHex(0x161d2b);
       this.hemiLight.intensity = 0.42;
-      this.sunDirLight.color.setHex(0x8fa8d6);
-      this.sunDirLight.intensity = 0.45;
+      this.sunDirLight.color.setHex(0x6078a8);
+      this.sunDirLight.intensity = 0.8;
       pMat.color.setHex(0xffe66d);
       this.updateTreeFoliageColor(0x1f402b);
-      this.setLanternIntensity(2.2);
+      this.setLanternIntensity(2.4);
     }
-    skyMat.needsUpdate = true;
-    panoMat.needsUpdate = true;
   }
 
   /**
@@ -724,43 +782,873 @@ export class ArcaneHallScene {
   }
 
   /**
-   * 사우나 고요(saunagoyo.com)의 프로시저럴 텍스처 기법을 적용한 고해상도 온천 월드 구축
+   * 한강 노들섬(hangang-park) 스타일 커스텀 셰이더 스카이 돔 (반경 1200m)
+   * 3단계 그라디언트(bottom -> horizon -> top) 및 태양 방향 밴디드 헤일로 블룸
+   */
+  private buildVoxelSkyDome(): void {
+    const vertexShader = `
+      varying vec3 vWorldPosition;
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldPosition = worldPos.xyz;
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `;
+
+    const fragmentShader = `
+      uniform vec3 topColor;
+      uniform vec3 horizonColor;
+      uniform vec3 bottomColor;
+      uniform vec3 sunDirection;
+      uniform float sunGlow;
+      uniform float flashIntensity;
+      varying vec3 vWorldPosition;
+
+      void main() {
+        vec3 dir = normalize(vWorldPosition);
+        vec3 grad;
+        if (dir.y < 0.0) {
+          grad = mix(bottomColor, horizonColor, clamp(dir.y * 3.0 + 1.0, 0.0, 1.0));
+        } else if (dir.y < 0.28) {
+          grad = mix(horizonColor, mix(horizonColor, topColor, 0.45), dir.y / 0.28);
+        } else {
+          grad = mix(mix(horizonColor, topColor, 0.45), topColor, (dir.y - 0.28) / 0.72);
+        }
+
+        // 태양 주변 화가풍 계단식 헤일로 블룸 (painterly stepped bloom)
+        float dotSun = dot(dir, normalize(sunDirection));
+        float toward = max(0.0, dotSun);
+        float halo = (floor(pow(toward, 60.0) * 5.0) / 5.0 * 0.32 + pow(toward, 6.0) * 0.16) * sunGlow;
+        vec3 sunColor = vec3(1.0, 0.88, 0.65);
+        vec3 col = grad + sunColor * halo;
+
+        if (flashIntensity > 0.0) {
+          col += vec3(0.35, 0.4, 0.5) * flashIntensity;
+        }
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `;
+
+    this.skyShaderUniforms = {
+      topColor: { value: new THREE.Color(0x9a9cb9) },
+      horizonColor: { value: new THREE.Color(0xdce8ee) },
+      bottomColor: { value: new THREE.Color(0xb5c8d0) },
+      sunDirection: { value: new THREE.Vector3(28, 42, 18).normalize() },
+      sunGlow: { value: 1.0 },
+      flashIntensity: { value: 0.0 },
+    };
+
+    const skyMat = new THREE.ShaderMaterial({
+      vertexShader,
+      fragmentShader,
+      uniforms: this.skyShaderUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+    });
+
+    const skyGeo = new THREE.SphereGeometry(1200, 32, 16);
+    this.skyShaderMesh = new THREE.Mesh(skyGeo, skyMat);
+    this.scene.add(this.skyShaderMesh);
+  }
+
+  /**
+   * 하늘을 유유히 떠다니는 복셀 구름 군집 (10개) 및 고공 여객기 비행운
+   */
+  private buildVoxelClouds(): void {
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.95,
+      metalness: 0.0,
+      flatShading: true,
+    });
+
+    const cloudDefs = [
+      { x: -140, y: 55, z: -210, scale: 1.3, speed: 1.2 },
+      { x: -75, y: 72, z: -260, scale: 1.6, speed: 0.9 },
+      { x: -10, y: 48, z: -180, scale: 1.1, speed: 1.4 },
+      { x: 55, y: 64, z: -230, scale: 1.5, speed: 1.0 },
+      { x: 120, y: 78, z: -290, scale: 1.7, speed: 0.8 },
+      { x: -110, y: 62, z: -320, scale: 1.4, speed: 1.1 },
+      { x: 30, y: 52, z: -195, scale: 1.2, speed: 1.3 },
+      { x: 95, y: 68, z: -250, scale: 1.5, speed: 0.95 },
+      { x: -40, y: 82, z: -340, scale: 1.8, speed: 0.75 },
+      { x: 160, y: 58, z: -220, scale: 1.3, speed: 1.15 },
+    ];
+
+    for (let c = 0; c < cloudDefs.length; c += 1) {
+      const def = cloudDefs[c];
+      const cGroup = new THREE.Group();
+      cGroup.position.set(def.x, def.y, def.z);
+
+      const blockCount = 6 + (c % 3);
+      for (let b = 0; b < blockCount; b += 1) {
+        const bw = (4.5 + (b % 3) * 2.2) * def.scale;
+        const bh = (1.8 + (b % 2) * 1.2) * def.scale;
+        const bd = (4.0 + ((b + 1) % 3) * 1.8) * def.scale;
+        const block = new THREE.Mesh(
+          new THREE.BoxGeometry(bw, bh, bd),
+          cloudMat
+        );
+        block.position.set(
+          (b - 2.5) * 2.4 * def.scale,
+          Math.sin(b * 1.5) * 0.8 * def.scale,
+          Math.cos(b * 1.2) * 1.8 * def.scale
+        );
+        cGroup.add(block);
+      }
+
+      this.scene.add(cGroup);
+      this.voxelClouds.push({
+        cloud: cGroup,
+        baseX: def.x,
+        speed: def.speed,
+        phase: c * 0.8,
+      });
+    }
+
+    // 고공 여객기 & 제트 비행운 (Airliner Contrail)
+    const airlinerGroup = new THREE.Group();
+    airlinerGroup.position.set(40, 92, -290);
+    airlinerGroup.rotation.y = -Math.PI / 1.7;
+
+    const planeMat = new THREE.MeshBasicMaterial({ color: 0xf0f4f8 });
+    const planeFuselage = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.35, 0.45, 6.2, 8),
+      planeMat
+    );
+    planeFuselage.rotation.x = Math.PI / 2;
+    airlinerGroup.add(planeFuselage);
+
+    const wings = new THREE.Mesh(
+      new THREE.BoxGeometry(8.2, 0.08, 1.4),
+      planeMat
+    );
+    wings.position.set(0, 0, -0.4);
+    airlinerGroup.add(wings);
+
+    const tailFin = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 1.6, 1.2),
+      planeMat
+    );
+    tailFin.position.set(0, 0.8, -2.6);
+    airlinerGroup.add(tailFin);
+
+    const contrailMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const contrail = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.2, 0.6, 68, 6),
+      contrailMat
+    );
+    contrail.rotation.x = Math.PI / 2;
+    contrail.position.set(0, 0, -36);
+    airlinerGroup.add(contrail);
+
+    this.contrailAirliner = airlinerGroup;
+    this.scene.add(airlinerGroup);
+  }
+
+  /**
+   * 한강 수면 (640m x 380m) 및 황금빛 윤슬 (110개 Instanced Quads) & 헤엄치는 청둥오리
+   */
+  private buildHangangRiverAndWaterGlints(): void {
+    const waterTex = tileTexture(TEX_WATER_RIPPLES, 16, 24);
+    this.scrolledTextures.push({ tex: waterTex, vx: 0.007, vy: 0.004 });
+
+    const riverMat = new THREE.MeshStandardMaterial({
+      map: waterTex,
+      color: 0x6e93a6,
+      roughness: 0.2,
+      metalness: 0.16,
+      transparent: true,
+      opacity: 0.94,
+    });
+
+    const riverGeo = new THREE.PlaneGeometry(640, 380);
+    const riverMesh = new THREE.Mesh(riverGeo, riverMat);
+    riverMesh.rotation.x = -Math.PI / 2;
+    riverMesh.position.set(0, -2.15, -180);
+    riverMesh.receiveShadow = true;
+    this.scene.add(riverMesh);
+
+    // 황금빛 햇살 윤슬 (110개 Instanced Quads)
+    const glintGeo = new THREE.PlaneGeometry(0.75, 0.26);
+    const glintMat = new THREE.MeshBasicMaterial({
+      color: 0xfff3c4,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    glintMat.toneMapped = false;
+
+    const glintCount = 110;
+    const glintInst = new THREE.InstancedMesh(glintGeo, glintMat, glintCount);
+    const dummy = new THREE.Object3D();
+
+    for (let i = 0; i < glintCount; i += 1) {
+      const gx = (Math.random() - 0.5) * 160;
+      const gz = -26 - Math.random() * 125;
+      dummy.position.set(gx, -2.1, gz);
+      dummy.rotation.x = -Math.PI / 2;
+      dummy.rotation.z = Math.random() * Math.PI;
+      const s = 0.6 + Math.random() * 0.9;
+      dummy.scale.set(s, s, s);
+      dummy.updateMatrix();
+      glintInst.setMatrixAt(i, dummy.matrix);
+    }
+    glintInst.instanceMatrix.needsUpdate = true;
+    this.goldenWaterGlints = glintInst;
+    this.scene.add(glintInst);
+
+    // 한강을 헤엄치는 귀여운 청둥오리 가족 (5마리 V자 대형)
+    const ducksGroup = new THREE.Group();
+    ducksGroup.position.set(-16, -2.12, -34);
+
+    const duckHeadMat = new THREE.MeshStandardMaterial({ color: 0x1f5c38, roughness: 0.5 });
+    const duckBillMat = new THREE.MeshStandardMaterial({ color: 0xffa500, roughness: 0.4 });
+    const duckBodyMat = new THREE.MeshStandardMaterial({ color: 0x593a26, roughness: 0.8 });
+
+    const duckOffsets = [
+      [0, 0],
+      [-1.8, 1.4],
+      [1.8, 1.5],
+      [-3.4, 2.9],
+      [3.2, 3.0],
+    ];
+
+    for (let d = 0; d < duckOffsets.length; d += 1) {
+      const [dx, dz] = duckOffsets[d];
+      const duck = new THREE.Group();
+      duck.position.set(dx, 0, dz);
+      duck.scale.set(0.65, 0.65, 0.65);
+
+      const dBody = new THREE.Mesh(
+        new THREE.SphereGeometry(0.32, 10, 8),
+        duckBodyMat
+      );
+      dBody.scale.set(0.85, 0.65, 1.25);
+      duck.add(dBody);
+
+      const dHead = new THREE.Mesh(
+        new THREE.SphereGeometry(0.18, 10, 8),
+        duckHeadMat
+      );
+      dHead.position.set(0, 0.26, 0.28);
+      duck.add(dHead);
+
+      const dBill = new THREE.Mesh(
+        new THREE.BoxGeometry(0.14, 0.06, 0.18),
+        duckBillMat
+      );
+      dBill.position.set(0, 0.23, 0.44);
+      duck.add(dBill);
+
+      ducksGroup.add(duck);
+    }
+
+    this.riverDucksGroup = ducksGroup;
+    this.scene.add(ducksGroup);
+  }
+
+  /**
+   * 한강 철교(280m 강철 아치 트러스 교량) 및 실시간 운행 통근 전철 (코레일 스타일 4량 편성)
+   */
+  private buildHangangRailwayBridgeAndTrain(): void {
+    const bridgeGroup = new THREE.Group();
+    bridgeGroup.position.set(0, 0, -165);
+
+    const pierMat = new THREE.MeshStandardMaterial({
+      color: 0x8f8c85,
+      roughness: 0.9,
+    });
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: 0x4a4f54,
+      roughness: 0.8,
+    });
+    const steelArchMat = new THREE.MeshStandardMaterial({
+      color: 0x8da399,
+      roughness: 0.55,
+      metalness: 0.35,
+    });
+
+    const pierCount = 11;
+    const pierSpacing = 28;
+    for (let p = 0; p < pierCount; p += 1) {
+      const px = (p - 5) * pierSpacing;
+      const pier = new THREE.Mesh(
+        new THREE.BoxGeometry(4.4, 6.2, 7.8),
+        pierMat
+      );
+      pier.position.set(px, 0.8, 0);
+      pier.castShadow = true;
+      pier.receiveShadow = true;
+      bridgeGroup.add(pier);
+    }
+
+    const bridgeDeck = new THREE.Mesh(
+      new THREE.BoxGeometry(294, 1.25, 6.4),
+      deckMat
+    );
+    bridgeDeck.position.set(0, 3.85, 0);
+    bridgeDeck.castShadow = true;
+    bridgeDeck.receiveShadow = true;
+    bridgeGroup.add(bridgeDeck);
+
+    for (let a = 0; a < pierCount - 1; a += 1) {
+      const archCenterX = (a - 4.5) * pierSpacing;
+      const archGroup = new THREE.Group();
+      archGroup.position.set(archCenterX, 4.45, 0);
+
+      for (const zOffset of [-2.6, 2.6]) {
+        const archRib = new THREE.Mesh(
+          new THREE.TorusGeometry(14.2, 0.24, 8, 20, Math.PI * 0.52),
+          steelArchMat
+        );
+        archRib.rotation.z = Math.PI * 0.24;
+        archRib.position.set(0, -6.8, zOffset);
+        archGroup.add(archRib);
+
+        for (let t = -3; t <= 3; t += 1) {
+          const colX = t * 3.6;
+          const colH = Math.max(1.2, 5.8 - Math.abs(t) * 1.1);
+          const col = new THREE.Mesh(
+            new THREE.BoxGeometry(0.22, colH, 0.22),
+            steelArchMat
+          );
+          col.position.set(colX, colH / 2, zOffset);
+          archGroup.add(col);
+        }
+      }
+
+      bridgeGroup.add(archGroup);
+    }
+
+    this.scene.add(bridgeGroup);
+
+    // 통근 전철 (4량 편성)
+    const trainGroup = new THREE.Group();
+    trainGroup.position.set(0, 4.95, -165);
+
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0xd8dde3,
+      metalness: 0.6,
+      roughness: 0.35,
+    });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: 0x0088cc,
+      roughness: 0.5,
+    });
+    const windowMat = new THREE.MeshBasicMaterial({
+      color: 0xffe9a8,
+    });
+    windowMat.toneMapped = false;
+
+    const carLength = 15.2;
+    const carGap = 0.8;
+    for (let c = 0; c < 4; c += 1) {
+      const carGroup = new THREE.Group();
+      carGroup.position.set((c - 1.5) * (carLength + carGap), 0, 0);
+
+      const carBody = new THREE.Mesh(
+        new THREE.BoxGeometry(carLength, 2.7, 2.5),
+        bodyMat
+      );
+      carBody.position.y = 1.35;
+      carGroup.add(carBody);
+
+      const stripe = new THREE.Mesh(
+        new THREE.BoxGeometry(carLength + 0.02, 0.38, 2.54),
+        stripeMat
+      );
+      stripe.position.y = 1.1;
+      carGroup.add(stripe);
+
+      for (let w = 0; w < 8; w += 1) {
+        const wx = (w - 3.5) * 1.7;
+        const win = new THREE.Mesh(
+          new THREE.BoxGeometry(1.15, 0.72, 2.58),
+          windowMat
+        );
+        win.position.set(wx, 1.65, 0);
+        carGroup.add(win);
+      }
+
+      trainGroup.add(carGroup);
+    }
+
+    const headlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    headlightMat.toneMapped = false;
+    const headlight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.18, 8, 8),
+      headlightMat
+    );
+    headlight.position.set(2.0 * (carLength + carGap) - 2.0, 1.4, 0);
+    trainGroup.add(headlight);
+
+    this.commuterTrain = trainGroup;
+    this.scene.add(trainGroup);
+  }
+
+  /**
+   * 한강 2층 유람선 (Hangang Cruise Ferryboat, 길이 32m)
+   */
+  private buildHangangCruiseBoat(): void {
+    const boatGroup = new THREE.Group();
+    boatGroup.position.set(-20, -2.15, -82);
+
+    const hullMat = new THREE.MeshStandardMaterial({
+      color: 0xfcfbf7,
+      roughness: 0.65,
+    });
+    const stripeMat = new THREE.MeshStandardMaterial({
+      color: 0xab2424,
+      roughness: 0.7,
+    });
+    const cabinMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.5,
+    });
+    const windowMat = new THREE.MeshBasicMaterial({
+      color: 0xffe6a3,
+    });
+    windowMat.toneMapped = false;
+    const railingMat = new THREE.MeshStandardMaterial({
+      color: 0x5a6069,
+      roughness: 0.4,
+    });
+
+    const hull = new THREE.Mesh(
+      new THREE.BoxGeometry(32, 2.6, 7.4),
+      hullMat
+    );
+    hull.position.y = 1.3;
+    boatGroup.add(hull);
+
+    const waterline = new THREE.Mesh(
+      new THREE.BoxGeometry(32.1, 0.45, 7.46),
+      stripeMat
+    );
+    waterline.position.y = 0.5;
+    boatGroup.add(waterline);
+
+    const lowerCabin = new THREE.Mesh(
+      new THREE.BoxGeometry(24, 2.2, 5.8),
+      cabinMat
+    );
+    lowerCabin.position.set(-1.5, 3.4, 0);
+    boatGroup.add(lowerCabin);
+
+    for (let w = 0; w < 10; w += 1) {
+      const wx = -1.5 + (w - 4.5) * 2.2;
+      const win = new THREE.Mesh(
+        new THREE.BoxGeometry(1.4, 0.95, 5.86),
+        windowMat
+      );
+      win.position.set(wx, 3.55, 0);
+      boatGroup.add(win);
+    }
+
+    const upperDeckFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(22, 0.18, 5.6),
+      hullMat
+    );
+    upperDeckFloor.position.set(-1.5, 4.58, 0);
+    boatGroup.add(upperDeckFloor);
+
+    const bridgeCabin = new THREE.Mesh(
+      new THREE.BoxGeometry(4.8, 1.8, 4.2),
+      cabinMat
+    );
+    bridgeCabin.position.set(6.2, 5.45, 0);
+    boatGroup.add(bridgeCabin);
+
+    const canopyMat = new THREE.MeshStandardMaterial({
+      color: 0x3d4450,
+      roughness: 0.8,
+    });
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(13.5, 0.12, 4.8),
+      canopyMat
+    );
+    canopy.position.set(-4.5, 6.2, 0);
+    boatGroup.add(canopy);
+
+    const mast = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.12, 3.2, 8),
+      railingMat
+    );
+    mast.position.set(5.5, 7.4, 0);
+    boatGroup.add(mast);
+
+    const portLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 6, 6),
+      new THREE.MeshBasicMaterial({ color: 0xff2222 })
+    );
+    portLight.position.set(6.2, 5.8, -2.2);
+    boatGroup.add(portLight);
+
+    const stbdLight = new THREE.Mesh(
+      new THREE.SphereGeometry(0.12, 6, 6),
+      new THREE.MeshBasicMaterial({ color: 0x22ff44 })
+    );
+    stbdLight.position.set(6.2, 5.8, 2.2);
+    boatGroup.add(stbdLight);
+
+    this.hangangCruiseBoat = boatGroup;
+    this.scene.add(boatGroup);
+  }
+
+  /**
+   * 서울 여의도 스카이라인 & 63빌딩 (황금 타워, 높이 68m) 및 원경 산맥
+   */
+  private buildSeoulSkyscrapersAnd63Building(): void {
+    const skylineGroup = new THREE.Group();
+    skylineGroup.position.set(0, 0, -410);
+
+    const gold63Mat = new THREE.MeshStandardMaterial({
+      color: 0xc89838,
+      roughness: 0.28,
+      metalness: 0.58,
+    });
+    const base63Mat = new THREE.MeshStandardMaterial({
+      color: 0x484d56,
+      roughness: 0.7,
+    });
+
+    const tower63 = new THREE.Group();
+    tower63.position.set(-95, 0, 15);
+
+    const base63 = new THREE.Mesh(
+      new THREE.BoxGeometry(24, 6.5, 14),
+      base63Mat
+    );
+    base63.position.y = 3.25;
+    tower63.add(base63);
+
+    const body63 = new THREE.Mesh(
+      new THREE.BoxGeometry(17.5, 64, 10.5),
+      gold63Mat
+    );
+    body63.position.y = 38.5;
+    tower63.add(body63);
+
+    const crown63 = new THREE.Mesh(
+      new THREE.BoxGeometry(11.2, 12, 7.8),
+      gold63Mat
+    );
+    crown63.position.y = 75;
+    tower63.add(crown63);
+
+    const spire63 = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.25, 0.45, 16, 8),
+      new THREE.MeshStandardMaterial({ color: 0x9fa4ad, metalness: 0.8, roughness: 0.3 })
+    );
+    spire63.position.y = 88;
+    tower63.add(spire63);
+
+    const beaconMat = new THREE.MeshBasicMaterial({ color: 0xff1111 });
+    beaconMat.toneMapped = false;
+    const beacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.45, 8, 8),
+      beaconMat
+    );
+    beacon.position.y = 96;
+    tower63.add(beacon);
+
+    skylineGroup.add(tower63);
+
+    const towerColors = [
+      0x7e8ea3, 0xa3b1c4, 0x5a6372, 0x8a99ad, 0xc1ccd8, 0x687484,
+      0x9db2c9, 0x475160, 0xb8c5d4, 0x6d7b8d, 0x8fa4bb, 0x556070,
+    ];
+    const towerPositions = [
+      { x: -160, z: -25, w: 22, h: 44, d: 18 },
+      { x: -130, z: -10, w: 18, h: 56, d: 16 },
+      { x: -65, z: 5, w: 20, h: 52, d: 17 },
+      { x: -40, z: -15, w: 24, h: 48, d: 20 },
+      { x: -15, z: 12, w: 19, h: 62, d: 16 },
+      { x: 15, z: -8, w: 21, h: 46, d: 18 },
+      { x: 42, z: 8, w: 25, h: 54, d: 21 },
+      { x: 70, z: -12, w: 17, h: 58, d: 15 },
+      { x: 95, z: 16, w: 23, h: 42, d: 19 },
+      { x: 122, z: -5, w: 19, h: 50, d: 16 },
+      { x: 148, z: 10, w: 22, h: 38, d: 18 },
+      { x: 175, z: -18, w: 20, h: 45, d: 17 },
+    ];
+
+    const winOfficeMat = new THREE.MeshBasicMaterial({ color: 0xffefb8 });
+    winOfficeMat.toneMapped = false;
+
+    for (let t = 0; t < towerPositions.length; t += 1) {
+      const def = towerPositions[t];
+      const col = towerColors[t % towerColors.length];
+      const bMat = new THREE.MeshStandardMaterial({
+        color: col,
+        roughness: 0.42,
+        metalness: 0.25,
+      });
+
+      const tower = new THREE.Mesh(
+        new THREE.BoxGeometry(def.w, def.h, def.d),
+        bMat
+      );
+      tower.position.set(def.x, def.h / 2, def.z);
+      skylineGroup.add(tower);
+
+      const winGrid = new THREE.Mesh(
+        new THREE.PlaneGeometry(def.w * 0.75, def.h * 0.45),
+        winOfficeMat
+      );
+      winGrid.position.set(def.x, def.h * 0.65, def.z + def.d / 2 + 0.1);
+      skylineGroup.add(winGrid);
+    }
+
+    const mountainMat = new THREE.MeshStandardMaterial({
+      color: 0x8a99a8,
+      roughness: 0.98,
+      flatShading: true,
+    });
+    const mountainPeaks = [
+      { x: -180, z: -90, r: 85, h: 95 },
+      { x: -70, z: -110, r: 105, h: 115 },
+      { x: 50, z: -95, r: 95, h: 105 },
+      { x: 160, z: -115, r: 110, h: 120 },
+    ];
+    for (const m of mountainPeaks) {
+      const peak = new THREE.Mesh(
+        new THREE.ConeGeometry(m.r, m.h, 7),
+        mountainMat
+      );
+      peak.position.set(m.x, m.h / 2 - 15, m.z);
+      skylineGroup.add(peak);
+    }
+
+    this.scene.add(skylineGroup);
+  }
+
+  /**
+   * 노들섬 한강공원 잔디밭 & 깅엄 체크 피크닉 돗자리 & 실시간 수온 전광판 (15.4°C) & 강변 데크
+   */
+  private buildNodeulParkLawnAndPicnicBlankets(): void {
+    const parkGroup = new THREE.Group();
+
+    // 1. 강변 잔디밭 (Z: -12.0 ~ 16.0)
+    const lawnMat = new THREE.MeshStandardMaterial({
+      color: 0xaec28c,
+      roughness: 0.96,
+    });
+    const lawnGeo = new THREE.PlaneGeometry(74, 28);
+    const lawn = new THREE.Mesh(lawnGeo, lawnMat);
+    lawn.rotation.x = -Math.PI / 2;
+    lawn.position.set(0, -0.04, 2.0);
+    lawn.receiveShadow = true;
+    parkGroup.add(lawn);
+    this.walkableMeshes.push(lawn);
+
+    // 2. 강변 화강암 계단식 제방 (Z: -12.0)
+    const stoneQuayMat = new THREE.MeshStandardMaterial({
+      color: 0x767472,
+      roughness: 0.88,
+    });
+    const quayStep1 = new THREE.Mesh(
+      new THREE.BoxGeometry(64, 0.75, 1.8),
+      stoneQuayMat
+    );
+    quayStep1.position.set(0, -0.38, -12.4);
+    quayStep1.receiveShadow = true;
+    parkGroup.add(quayStep1);
+
+    const quayStep2 = new THREE.Mesh(
+      new THREE.BoxGeometry(64, 0.75, 1.8),
+      stoneQuayMat
+    );
+    quayStep2.position.set(0, -1.12, -13.8);
+    quayStep2.receiveShadow = true;
+    parkGroup.add(quayStep2);
+
+    const quayStep3 = new THREE.Mesh(
+      new THREE.BoxGeometry(64, 0.75, 1.8),
+      stoneQuayMat
+    );
+    quayStep3.position.set(0, -1.86, -15.2);
+    quayStep3.receiveShadow = true;
+    parkGroup.add(quayStep3);
+
+    // 3. 강변 안전 볼라드 & 로프 난간
+    const bollardMat = new THREE.MeshStandardMaterial({
+      color: 0x4a4d52,
+      roughness: 0.7,
+    });
+    for (let bx = -28; bx <= 28; bx += 4.5) {
+      const bollard = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.08, 0.09, 0.78, 10),
+        bollardMat
+      );
+      bollard.position.set(bx, 0.38, -11.8);
+      bollard.castShadow = true;
+      parkGroup.add(bollard);
+
+      const capLight = new THREE.Mesh(
+        new THREE.SphereGeometry(0.04, 6, 6),
+        new THREE.MeshBasicMaterial({ color: 0xfff4cf })
+      );
+      capLight.position.set(bx, 0.78, -11.8);
+      parkGroup.add(capLight);
+    }
+
+    // 4. 깅엄 체크 피크닉 돗자리 3곳 (Red / Navy / Yellow)
+    const redGinghamTex = makeGinghamTexture('#d9534f', '#a92b27');
+    const navyGinghamTex = makeGinghamTexture('#4169e1', '#213a85');
+    const yellowGinghamTex = makeGinghamTexture('#f0ad4e', '#c87a1e');
+
+    const blanketsData = [
+      { x: -7.5, z: -8.5, rot: 0.12, tex: redGinghamTex },
+      { x: 12.0, z: -6.5, rot: -0.18, tex: navyGinghamTex },
+      { x: -11.0, z: -3.5, rot: 0.28, tex: yellowGinghamTex },
+    ];
+
+    for (const b of blanketsData) {
+      const bMesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(2.4, 2.2),
+        new THREE.MeshStandardMaterial({
+          map: b.tex,
+          roughness: 0.9,
+          side: THREE.DoubleSide,
+        })
+      );
+      bMesh.rotation.x = -Math.PI / 2;
+      bMesh.rotation.z = b.rot;
+      bMesh.position.set(b.x, -0.015, b.z);
+      bMesh.receiveShadow = true;
+      parkGroup.add(bMesh);
+
+      const basket = new THREE.Mesh(
+        new THREE.BoxGeometry(0.42, 0.28, 0.32),
+        new THREE.MeshStandardMaterial({ color: 0xb5824e, roughness: 0.85 })
+      );
+      basket.position.set(b.x + 0.65, 0.14, b.z - 0.55);
+      basket.castShadow = true;
+      parkGroup.add(basket);
+
+      const thermos = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.06, 0.06, 0.24, 12),
+        new THREE.MeshStandardMaterial({ color: 0xdd4b39, roughness: 0.4 })
+      );
+      thermos.position.set(b.x - 0.5, 0.12, b.z + 0.4);
+      parkGroup.add(thermos);
+    }
+
+    // 5. 한강 수온 실시간 LED 전광판 (Iconic Billboard: 15.4°C)
+    const billboardGroup = new THREE.Group();
+    billboardGroup.position.set(-6.8, 0, -10.8);
+
+    const postMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.6,
+    });
+    for (const px of [-1.1, 1.1]) {
+      const post = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.09, 0.09, 2.4, 10),
+        postMat
+      );
+      post.position.set(px, 1.2, 0);
+      post.castShadow = true;
+      billboardGroup.add(post);
+    }
+
+    const ledTex = makeLedBillboardTexture('15.4°C', '노들섬 한강공원 · 수온');
+    const ledMat = new THREE.MeshBasicMaterial({
+      map: ledTex,
+    });
+    ledMat.toneMapped = false;
+
+    const ledScreen = new THREE.Mesh(
+      new THREE.BoxGeometry(2.9, 1.5, 0.16),
+      [
+        postMat, postMat, postMat, postMat,
+        ledMat,
+        postMat,
+      ]
+    );
+    ledScreen.position.set(0, 2.15, 0);
+    ledScreen.castShadow = true;
+    billboardGroup.add(ledScreen);
+
+    parkGroup.add(billboardGroup);
+
+    // 6. 모던 원목 퍼골라 그늘 쉼터 (동쪽 x = 14.5, z = -2.5)
+    const pergolaGroup = new THREE.Group();
+    pergolaGroup.position.set(14.5, 0, -2.5);
+
+    const woodBeamMat = new THREE.MeshStandardMaterial({
+      map: tileTexture(TEX_VERTICAL_WOOD, 1, 2),
+      roughness: 0.78,
+    });
+
+    for (const [gx, gz] of [
+      [-1.8, -1.4],
+      [1.8, -1.4],
+      [1.8, 1.4],
+      [-1.8, 1.4],
+    ]) {
+      const pCol = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 2.8, 0.18),
+        woodBeamMat
+      );
+      pCol.position.set(gx, 1.4, gz);
+      pCol.castShadow = true;
+      pergolaGroup.add(pCol);
+    }
+
+    for (let s = 0; s < 8; s += 1) {
+      const sx = (s - 3.5) * 0.52;
+      const slat = new THREE.Mesh(
+        new THREE.BoxGeometry(0.08, 0.16, 3.2),
+        woodBeamMat
+      );
+      slat.position.set(sx, 2.85, 0);
+      slat.castShadow = true;
+      pergolaGroup.add(slat);
+    }
+
+    const pBench = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.42, 0.48),
+      woodBeamMat
+    );
+    pBench.position.set(0, 0.21, 0);
+    pBench.castShadow = true;
+    pergolaGroup.add(pBench);
+
+    parkGroup.add(pergolaGroup);
+
+    this.scene.add(parkGroup);
+  }
+
+  /**
+   * 한강 노들섬 유자 노천탕 월드 구축
    */
   private buildTexturedOnsenWorld(): void {
-    // 1. 하늘 돔 (Sky Dome) & 360도 병풍 산맥 파노라마 (Sn() in saunagoyo)
-    const skyMat = new THREE.MeshBasicMaterial({
-      map: TEX_SKY_DAY,
-      side: THREE.BackSide,
-      fog: false,
-    });
-    skyMat.toneMapped = false;
-    this.skyDomeMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(95, 32, 16),
-      skyMat
-    );
-    this.scene.add(this.skyDomeMesh);
+    // 1. 드넓은 한강 노들섬 파노라마 스카이 돔 & 복셀 구름 & 스카이라인
+    this.buildVoxelSkyDome();
+    this.buildVoxelClouds();
+    this.buildSeoulSkyscrapersAnd63Building();
+    this.buildHangangRiverAndWaterGlints();
+    this.buildHangangRailwayBridgeAndTrain();
+    this.buildHangangCruiseBoat();
+    this.buildNodeulParkLawnAndPicnicBlankets();
 
-    const panoMat = new THREE.MeshBasicMaterial({
-      map: TEX_PANORAMA_DAY,
-      side: THREE.BackSide,
-      transparent: true,
-      fog: false,
-    });
-    panoMat.toneMapped = false;
-    this.panoramaMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(72, 72, 28, 64, 1, true),
-      panoMat
-    );
-    this.panoramaMesh.position.y = 8.5;
-    this.scene.add(this.panoramaMesh);
-
-    // 2. 외곽 이끼/숲 바닥 (TEX_FOREST_MOSS — 중앙 노천탕 수조 영역은 구멍을 뚫어 수조 타일이 선명히 보이게 함)
+    // 2. 외곽 숲/녹지 바닥 (Z: -12.0 ~ +60.0 — 북쪽 한강 수면과 겹치지 않도록 제한)
     const forestShape = new THREE.Shape();
-    forestShape.moveTo(-80, -80);
-    forestShape.lineTo(80, -80);
-    forestShape.lineTo(80, 80);
-    forestShape.lineTo(-80, 80);
-    forestShape.lineTo(-80, -80);
+    forestShape.moveTo(-75, -55);
+    forestShape.lineTo(75, -55);
+    forestShape.lineTo(75, 12);
+    forestShape.lineTo(-75, 12);
+    forestShape.lineTo(-75, -55);
 
     const innerCutout = new THREE.Path();
     innerCutout.moveTo(-14.2, -9.2);
@@ -1146,10 +2034,6 @@ export class ArcaneHallScene {
     const g = new THREE.Group();
     g.position.set(0, 0, -9.2);
 
-    const wallMat = new THREE.MeshStandardMaterial({
-      map: tileTexture(TEX_HINOKI_WALL, 4, 2),
-      roughness: 0.82,
-    });
     const deckMat = new THREE.MeshStandardMaterial({
       map: tileTexture(TEX_WOOD_FLOOR, 5, 2),
       roughness: 0.85,
@@ -1172,78 +2056,50 @@ export class ArcaneHallScene {
     verandaDeck.receiveShadow = true;
     g.add(verandaDeck);
 
-    // 본관 1층 벽체
-    const mainWall = new THREE.Mesh(
-      new THREE.BoxGeometry(12.4, 3.2, 2.2),
-      wallMat
+    // 탁 트인 한강 전망 파노라마 난간 (높이 0.75m — 강변 풍경이 시원하게 보이도록 개방)
+    const balustrade = new THREE.Mesh(
+      new THREE.BoxGeometry(12.6, 0.75, 0.16),
+      pillarMat
     );
-    mainWall.position.set(0, 1.95, -0.3);
-    mainWall.castShadow = true;
-    mainWall.receiveShadow = true;
-    g.add(mainWall);
+    balustrade.position.set(0, 0.56, -0.3);
+    balustrade.castShadow = true;
+    balustrade.receiveShadow = true;
+    g.add(balustrade);
 
-    // 기둥 6개
+    // 원목 누각 기둥 (시야를 가리지 않는 슬림 기둥)
     for (const px of [-5.8, -3.5, -1.2, 1.2, 3.5, 5.8]) {
       const col = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.14, 0.15, 3.2, 12),
+        new THREE.CylinderGeometry(0.12, 0.13, 3.4, 12),
         pillarMat
       );
-      col.position.set(px, 1.95, 0.9);
+      col.position.set(px, 1.9, 0.9);
       col.castShadow = true;
       g.add(col);
+
+      const colBack = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.12, 0.13, 3.4, 12),
+        pillarMat
+      );
+      colBack.position.set(px, 1.9, -0.3);
+      colBack.castShadow = true;
+      g.add(colBack);
     }
 
-    // 따뜻한 불빛이 새어 나오는 장지문(Shoji) 창문 3개
-    const shojiMat = new THREE.MeshBasicMaterial({
-      color: 0xffe4b5,
-    });
-    shojiMat.toneMapped = false;
-    for (const wx of [-4.6, 0, 4.6]) {
-      const win = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.9), shojiMat);
-      win.position.set(wx, 1.85, 0.82);
-      g.add(win);
-
-      // 창살 격자
-      for (const gx of [-0.45, 0, 0.45]) {
-        const bar = new THREE.Mesh(
-          new THREE.BoxGeometry(0.04, 1.9, 0.04),
-          pillarMat
-        );
-        bar.position.set(wx + gx, 1.85, 0.84);
-        g.add(bar);
-      }
-    }
-
-    // 1층 처마 지붕 & 2층 누각 지붕
+    // 1층 처마 지붕 (전망 누각 스타일)
     const roof1 = new THREE.Mesh(
       new THREE.BoxGeometry(14.4, 0.36, 4.4),
       roofMat
     );
-    roof1.position.set(0, 3.65, 0.3);
-    roof1.rotation.x = 0.08;
+    roof1.position.set(0, 3.75, 0.3);
+    roof1.rotation.x = 0.05;
     roof1.castShadow = true;
     g.add(roof1);
-
-    const upperWall = new THREE.Mesh(
-      new THREE.BoxGeometry(8.2, 1.8, 1.8),
-      wallMat
-    );
-    upperWall.position.set(0, 4.6, -0.3);
-    g.add(upperWall);
-
-    const roof2 = new THREE.Mesh(
-      new THREE.BoxGeometry(10.2, 0.42, 3.4),
-      roofMat
-    );
-    roof2.position.set(0, 5.6, -0.2);
-    roof2.rotation.x = 0.06;
-    g.add(roof2);
 
     // 본관 정면 중앙 대현판 ("유자 노천탕 · 41.2°C")
     const mainSign = new THREE.Mesh(
       new THREE.PlaneGeometry(2.6, 0.82),
       new THREE.MeshStandardMaterial({
-        map: makeWoodenSignTexture('유자 노천탕', '수온 41.2°C · 카피바라 온천'),
+        map: makeWoodenSignTexture("유자 노천탕", "수온 41.2°C · 한강 힐링 쉼터"),
         roughness: 0.65,
       })
     );
@@ -1544,7 +2400,7 @@ export class ArcaneHallScene {
       new THREE.PlaneGeometry(18, 2.2),
       bambooFenceMat
     );
-    leftFence.position.set(-14.8, 1.1, 0);
+    leftFence.position.set(-15.2, 1.1, 2.0);
     leftFence.rotation.y = Math.PI / 2;
     this.scene.add(leftFence);
 
@@ -1552,7 +2408,7 @@ export class ArcaneHallScene {
       new THREE.PlaneGeometry(18, 2.2),
       bambooFenceMat
     );
-    rightFence.position.set(14.8, 1.1, 0);
+    rightFence.position.set(15.2, 1.1, 2.0);
     rightFence.rotation.y = -Math.PI / 2;
     this.scene.add(rightFence);
 
@@ -1580,8 +2436,9 @@ export class ArcaneHallScene {
       const tx = Math.cos(ang) * radius;
       const tz = Math.sin(ang) * (radius * 0.82);
 
-      // 남쪽 정면 카메라 시야 통로는 살짝 비워둠
-      if (tz > 10 && Math.abs(tx) < 5.5) continue;
+      // 북쪽 강변 파노라마 및 남쪽 카메라 시야 통로 개방
+      if (tz < -5.5 && Math.abs(tx) < 24) continue;
+      if (tz > 10 && Math.abs(tx) < 6.5) continue;
 
       const scale = rand(1.1, 2.1);
       const treeGroup = new THREE.Group();
@@ -1807,8 +2664,8 @@ export class ArcaneHallScene {
    */
   private buildOutdoorPianoProp(): void {
     const group = new THREE.Group();
-    // 위치: 본관 툇마루 동쪽 앞 운치 있는 판석 데크 (x: 5.6, z: -5.8)
-    group.position.set(5.6, 0.0, -5.8);
+    // 위치: 강변 데크 동쪽 앞 전망 명당 (x: 6.8, z: -7.2)
+    group.position.set(6.8, 0.0, -7.2);
 
     const darkWoodMat = new THREE.MeshStandardMaterial({
       color: 0x241711,
@@ -2345,9 +3202,10 @@ export class ArcaneHallScene {
 
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
-      this.camera.fov = this.camera.aspect < 1 ? 70 : 60;
+      this.camera.fov = this.camera.aspect < 0.8 ? 52 : 42;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.composer.setSize(window.innerWidth, window.innerHeight);
     });
   }
 
@@ -2364,8 +3222,8 @@ export class ArcaneHallScene {
       if (pianoHits.length > 0) {
         this.customLookTarget = null;
         this.walkTarget = {
-          x: 5.6,
-          z: -5.0,
+          x: 6.8,
+          z: -6.4,
           sitChairIndex: -1,
         };
         this.selfYaw = Math.PI;
@@ -2748,13 +3606,43 @@ export class ArcaneHallScene {
     this.camera.position.set(camX, camY, camZ);
     this.camera.lookAt(this.cameraTarget);
 
-    this.renderer.render(this.scene, this.camera);
+    this.composer.render();
   };
 
   /**
    * 살아 숨쉬는 생태계 (케이블카, 새, 반딧불이, 풍경, 유성우, 풍등, 불꽃) 프레임 갱신
    */
   private updateDynamicWorld(dt: number, elapsed: number, now: number): void {
+    // 0. 한강 통근 전철 & 유람선 & 복셀 구름 & 윤슬 실시간 주행/항해
+    if (this.commuterTrain) {
+      this.commuterTrain.position.x = ((elapsed * 18) % 340) - 170;
+    }
+
+    if (this.hangangCruiseBoat) {
+      this.hangangCruiseBoat.position.x = Math.sin(elapsed * 0.065) * 88;
+      this.hangangCruiseBoat.rotation.z = Math.sin(elapsed * 1.2) * 0.02;
+      this.hangangCruiseBoat.position.y = -2.15 + Math.sin(elapsed * 1.6) * 0.035;
+    }
+
+    for (const vc of this.voxelClouds) {
+      vc.cloud.position.x = ((vc.baseX + elapsed * vc.speed + 250) % 500) - 250;
+      vc.cloud.position.y += Math.sin(elapsed * 0.4 + vc.phase) * 0.004;
+    }
+
+    if (this.contrailAirliner) {
+      this.contrailAirliner.position.x = ((elapsed * 4.5) % 360) - 180;
+    }
+
+    if (this.riverDucksGroup) {
+      this.riverDucksGroup.position.y = -2.12 + Math.sin(elapsed * 1.8) * 0.025;
+      this.riverDucksGroup.position.x = -16 + Math.sin(elapsed * 0.2) * 1.2;
+    }
+
+    if (this.goldenWaterGlints) {
+      const gMat = this.goldenWaterGlints.material as THREE.MeshBasicMaterial;
+      gMat.opacity = 0.65 + Math.sin(elapsed * 4.0) * 0.25;
+    }
+
     // 1. 산악 케이블카 오르내림
     if (this.cableCarGroup) {
       const cx = Math.sin(elapsed * 0.08) * 35;

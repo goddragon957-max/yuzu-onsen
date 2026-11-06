@@ -1,14 +1,14 @@
 :root {
-  --ink: #1d120b;
-  --glass: #24160db8;
-  --glass-strong: #2b1a0fe6;
-  --line: #ffd8b02e;
-  --text: #f7ece0;
-  --muted: #d6bc9f;
-  --ember: #ff9a3c;
-  --ember-deep: #e0631c;
-  --ember-soft: #ff9a3c33;
-  --cool: #8fc3d6;
+  --ink: #0f172a;
+  --glass: rgba(255, 253, 249, 0.94);
+  --glass-strong: rgba(255, 253, 249, 0.98);
+  --line: rgba(0, 0, 0, 0.08);
+  --text: #2c2724;
+  --muted: #6e6761;
+  --ember: #e65c00;
+  --ember-deep: #c94a00;
+  --ember-soft: rgba(230, 92, 0, 0.12);
+  --cool: #3a86c8;
   --tr-w: 224px;
   --actions-h: 58px;
   --ui: 'Pretendard Variable', 'Pretendard', 'Apple SD Gothic Neo', 'Malgun Gothic',
@@ -82,7 +82,7 @@ input:focus-visible {
   backdrop-filter: blur(10px) saturate(1.2);
   -webkit-backdrop-filter: blur(10px) saturate(1.2);
   pointer-events: none;
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
 }
 
 .hud.tl {
@@ -332,20 +332,20 @@ input:focus-visible {
   justify-content: center;
   align-items: center;
   gap: 3px;
-  background: #22140bcc;
-  border: 1px solid #ffd6aa2b;
+  background: rgba(255, 253, 249, 0.94);
+  border: 1px solid rgba(0, 0, 0, 0.08);
   border-radius: 14px;
   backdrop-filter: blur(12px) saturate(1.15);
   -webkit-backdrop-filter: blur(12px) saturate(1.15);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.1);
   overflow-x: auto;
 }
 
 .actions > button {
   white-space: nowrap;
   min-height: 36px;
-  color: var(--text);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  color: #2c2724;
+  text-shadow: none;
   background: transparent;
   border: 1px solid transparent;
   border-radius: 10px;
@@ -360,7 +360,7 @@ input:focus-visible {
 }
 
 .actions > button:hover {
-  background: #ffd6aa1f;
+  background: rgba(0, 0, 0, 0.05);
 }
 
 .actions > button.on,
@@ -371,7 +371,7 @@ input:focus-visible {
 }
 
 .sep {
-  background: #ffd6aa29;
+  background: rgba(0, 0, 0, 0.08);
   flex: none;
   width: 1px;
   height: 18px;
@@ -764,13 +764,19 @@ input:focus-visible {
   z-index: 4;
   left: calc(16px + env(safe-area-inset-left, 0px));
   bottom: calc(20px + env(safe-area-inset-bottom, 0px));
-  color: var(--muted);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+  color: #4b453f;
+  background: rgba(255, 253, 249, 0.9);
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 999px;
+  padding: 5px 12px;
   pointer-events: none;
-  max-width: 240px;
+  max-width: 340px;
   margin: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 11px;
+  font-weight: 500;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
 }
 
 /* ── 첫 입장 웰컴 오버레이 & 모달 (.entry / .card) ── */
@@ -782,7 +788,7 @@ input:focus-visible {
     max(16px, env(safe-area-inset-left, 0px));
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
-  background: radial-gradient(at 50% 40%, #1d120b66, #1d120bd9);
+  background: radial-gradient(at 50% 40%, rgba(15, 23, 42, 0.28), rgba(15, 23, 42, 0.65));
   display: grid;
   place-items: safe center;
   overflow-y: auto;

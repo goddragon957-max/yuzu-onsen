@@ -587,3 +587,83 @@ export const TEX_AWNING_STRIPE = makeCanvasTexture(
   true,
   true
 );
+
+/** 깅엄 체크 피크닉 돗자리 텍스처 */
+export function makeGinghamTexture(
+  primaryColor: string,
+  accentColor: string,
+  lightColor = '#fcfbf7'
+): THREE.CanvasTexture {
+  return makeCanvasTexture(
+    256,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = lightColor;
+      ctx.fillRect(0, 0, w, h);
+      const step = 32;
+      for (let y = 0; y < h; y += step) {
+        for (let x = 0; x < w; x += step) {
+          const isRow = (y / step) % 2 === 0;
+          const isCol = (x / step) % 2 === 0;
+          if (isRow && isCol) {
+            ctx.fillStyle = accentColor;
+          } else if (isRow || isCol) {
+            ctx.fillStyle = primaryColor;
+          } else {
+            ctx.fillStyle = lightColor;
+          }
+          ctx.fillRect(x, y, step, step);
+        }
+      }
+    },
+    true,
+    true
+  );
+}
+
+/** 한강 수온 전광판 LED 텍스처 */
+export function makeLedBillboardTexture(
+  tempText = '15.4°C',
+  subText = '노들섬 한강공원 · 수온'
+): THREE.CanvasTexture {
+  return makeCanvasTexture(
+    512,
+    256,
+    (ctx, w, h) => {
+      ctx.fillStyle = '#0a0d14';
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(4, 4, w - 8, h - 8);
+
+      ctx.fillStyle = '#111827';
+      for (let y = 12; y < h - 12; y += 6) {
+        for (let x = 12; x < w - 12; x += 6) {
+          ctx.fillRect(x, y, 2, 2);
+        }
+      }
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      ctx.font = '700 28px "Pretendard", "Apple SD Gothic Neo", sans-serif';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(subText, w / 2, 54);
+
+      ctx.font = '700 84px "Pretendard", "Trebuchet MS", monospace';
+      ctx.fillStyle = '#38bdf8';
+      ctx.shadowColor = '#0284c7';
+      ctx.shadowBlur = 18;
+      ctx.fillText(tempText, w / 2, 134);
+      ctx.shadowBlur = 0;
+
+      ctx.font = '600 24px "Pretendard", "Apple SD Gothic Neo", sans-serif';
+      ctx.fillStyle = '#4ade80';
+      ctx.fillText('● 실시간 한강물 온도 정상 (생태수변공원)', w / 2, 210);
+    },
+    false,
+    true
+  );
+}
+

@@ -472,6 +472,7 @@ function bootstrapOnsenApp(): void {
 
   // 초기 스냅샷 동기화 및 프로필 전송
   hallScene.setSelfIdentity(presence.getSelfSeat());
+  (window as any).__hallScene = hallScene;
   presence.sendProfile(profile.name, profile.house, profile.focusTopic);
   hallScene.syncVisitors(presence.getVisitors(), presence.getSelfSeat());
   hallScene.syncWishes(presence.getWishes());
@@ -740,8 +741,21 @@ function bootstrapOnsenApp(): void {
       if (!zoneId) return;
       hallScene.moveToZone(zoneId);
       updateZoneHud(zoneId);
+      document.querySelectorAll<HTMLButtonElement>('[data-quick-cam]').forEach((b) => b.classList.remove('now'));
       audio.playPageTurn();
       showToast(`${ZONE_META[zoneId].title}(으)로 자리를 옮겼어요`);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-quick-cam]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.quickCam as CameraPresetId | undefined;
+      if (!preset) return;
+      hallScene.setCameraPreset(preset);
+      document.querySelectorAll<HTMLButtonElement>('.sets .step').forEach((s) => s.classList.remove('now'));
+      btn.classList.add('now');
+      audio.playPageTurn();
+      showToast('한강과 63빌딩 스카이라인을 한눈에 조망합니다 🌉');
     });
   });
 
