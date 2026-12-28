@@ -16,4 +16,18 @@ export default defineConfig({
     port: 5173,
     host: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+          'three-postprocessing': [
+            'three/examples/jsm/postprocessing/EffectComposer.js',
+            'three/examples/jsm/postprocessing/RenderPass.js',
+            'three/examples/jsm/postprocessing/UnrealBloomPass.js',
+          ],
+        },
+      },
+    },
+  },
 });

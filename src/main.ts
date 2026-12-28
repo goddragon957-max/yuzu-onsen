@@ -342,6 +342,9 @@ function bootstrapOnsenApp(): void {
     onWindChimeRung: () => {
       audio.playLumosChime();
     },
+    onTrainProximity: (proximity) => {
+      audio.setTrainProximity(proximity);
+    },
   });
 
   function renderWishFeed(wishes: WishCandle[]): void {
@@ -472,7 +475,9 @@ function bootstrapOnsenApp(): void {
 
   // 초기 스냅샷 동기화 및 프로필 전송
   hallScene.setSelfIdentity(presence.getSelfSeat());
-  (window as any).__hallScene = hallScene;
+  (
+    window as Window & { __hallScene?: ArcaneHallScene }
+  ).__hallScene = hallScene;
   presence.sendProfile(profile.name, profile.house, profile.focusTopic);
   hallScene.syncVisitors(presence.getVisitors(), presence.getSelfSeat());
   hallScene.syncWishes(presence.getWishes());

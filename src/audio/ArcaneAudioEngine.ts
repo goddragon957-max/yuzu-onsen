@@ -17,6 +17,9 @@ export class ArcaneAudioEngine {
   private streamGain: GainNode | null = null;
   private breezeGain: GainNode | null = null;
   private fireGain: GainNode | null = null;
+  private trainGain: GainNode | null = null;
+  private trainProximity = 0;
+  private trainClackStep = 0;
   private bgmAudio: HTMLAudioElement | null = null;
   private dropletTimer: number | null = null;
   private muted = false;
@@ -93,6 +96,20 @@ export class ArcaneAudioEngine {
     this.applyMixerGains();
   }
 
+  /**
+   * 한강 철교 통근 전철 통과 근접도(0..1)에 따른 원거리 전철 주행음("덜컹-덜컹") 연동
+   */
+  public setTrainProximity(proximity: number): void {
+    this.trainProximity = Math.max(0, Math.min(1, proximity));
+    if (!this.ctx || !this.trainGain) return;
+    const now = this.ctx.currentTime;
+    const target =
+      this.muted || this.levels.wind <= 0.02
+        ? 0.0001
+        : 0.0001 + this.trainProximity * 0.085 * this.levels.wind;
+    this.trainGain.gain.setTargetAtTime(target, now, 0.25);
+  }
+
   private syncBgmPlayback(): void {
     if (!this.bgmAudio) return;
     const targetVol = this.muted
@@ -132,6 +149,13 @@ export class ArcaneAudioEngine {
       0.3
     );
     this.fireGain.gain.setTargetAtTime(0.16 * this.levels.fire, now, 0.3);
+    if (this.trainGain) {
+      const trainTarget =
+        this.muted || this.levels.wind <= 0.02
+          ? 0.0001
+          : 0.0001 + this.trainProximity * 0.085 * this.levels.wind;
+      this.trainGain.gain.setTargetAtTime(trainTarget, now, 0.3);
+    }
   }
 
   /**
@@ -414,6 +438,48 @@ export class ArcaneAudioEngine {
     osc.stop(now + 0.025);
   }
 
+  /**
+   * 멀리 한강 철교 이음새를 지나는 전철의 은은한 저역 리듬("덜컹-덜컹")
+   */
+  private triggerDistantTrainClack(): void {
+    if (
+      !this.ctx ||
+      !this.masterGain ||
+      this.muted ||
+      this.levels.wind <= 0.02 ||
+      this.trainProximity < 0.22
+    ) {
+      return;
+    }
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const vol = this.trainProximity * 0.038 * this.levels.wind;
+
+    for (const offset of [0, 0.16]) {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(offset === 0 ? 92 : 78, t);
+      osc.frequency.exponentialRampToValueAtTime(42, t + 0.085);
+
+      filter.type = 'lowpass';
+      filter.frequency.value = 180;
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(vol, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.12);
+    }
+  }
+
   private setupAmbientGraph(ctx: AudioContext): void {
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0.0001 : 0.9;
@@ -501,7 +567,25 @@ export class ArcaneAudioEngine {
     this.fireGain.connect(this.masterGain);
     fireSource.start();
 
-    // 4. 간헐적인 물방울 & 장작 탁탁거리는 소리
+    // 3-1. 멀리 한강 철교 전철 주행 저음 레이어 (trainProximity로 실시간 제어)
+    const trainSource = ctx.createBufferSource();
+    trainSource.buffer = pinkBuffer;
+    trainSource.loop = true;
+
+    const trainFilter = ctx.createBiquadFilter();
+    trainFilter.type = 'bandpass';
+    trainFilter.frequency.value = 115;
+    trainFilter.Q.value = 1.6;
+
+    this.trainGain = ctx.createGain();
+    this.trainGain.gain.value = 0.0001;
+
+    trainSource.connect(trainFilter);
+    trainFilter.connect(this.trainGain);
+    this.trainGain.connect(this.masterGain);
+    trainSource.start();
+
+    // 4. 간헐적인 물방울, 장작 탁탁거림 & 원거리 한강 철교 전철 레일 리듬
     if (this.dropletTimer === null) {
       this.dropletTimer = window.setInterval(() => {
         if (!this.ctx || !this.masterGain || this.muted) return;
@@ -517,7 +601,11 @@ export class ArcaneAudioEngine {
         if (Math.random() > 0.5 && this.levels.fire > 0.05) {
           this.triggerCampfireCrackle();
         }
-      }, 1100);
+        this.trainClackStep = (this.trainClackStep + 1) % 2;
+        if (this.trainClackStep === 0 && this.trainProximity > 0.25) {
+          this.triggerDistantTrainClack();
+        }
+      }, 950);
     }
   }
 }
